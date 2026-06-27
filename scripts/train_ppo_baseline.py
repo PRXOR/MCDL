@@ -16,6 +16,7 @@ sys.path.insert(0, ".")
 
 from junqi.agents.heuristic_agent import HeuristicAgent
 from junqi.agents.nfsp import NFSPAgent
+from junqi.agents.oracle_expert import OracleExpertAgent
 from junqi.agents.ppo import PPOAgent, PPOGreedyAgent, PPOStochasticAgent, copy_nfsp_policy_to_ppo
 from junqi.agents.random_agent import RandomAgent
 from junqi.agents.base import Agent
@@ -311,8 +312,8 @@ def main() -> None:
     env = rollout_envs[0]
     greedy = PPOGreedyAgent(agent)
     stochastic = PPOStochasticAgent(agent)
-    rand = RandomAgent(seed=args.seed + 11)
     heur = HeuristicAgent(seed=args.seed + 12)
+    oracle = OracleExpertAgent(seed=args.seed + 13)
     train_opponents: dict[str, Agent] = {
         "random": RandomAgent(seed=args.seed + 101),
         "heuristic": HeuristicAgent(seed=args.seed + 102),
@@ -379,20 +380,20 @@ def main() -> None:
             print(f"  [存档] {ckpt}", flush=True)
 
         if ep % args.eval_every == 0 or ep >= args.episodes:
-            gr_rand = evaluate(greedy, rand, game_cfg, games=args.eval_games, base_seed=20_000 + ep)
             gr_heur = evaluate(greedy, heur, game_cfg, games=args.eval_games, base_seed=30_000 + ep)
-            st_rand = evaluate(stochastic, rand, game_cfg, games=args.eval_games, base_seed=40_000 + ep)
+            gr_oracle = evaluate(greedy, oracle, game_cfg, games=args.eval_games, base_seed=40_000 + ep)
             st_heur = evaluate(stochastic, heur, game_cfg, games=args.eval_games, base_seed=50_000 + ep)
-            print(f"  [评估@{ep}] Greedy vs Random: {gr_rand}", flush=True)
+            st_oracle = evaluate(stochastic, oracle, game_cfg, games=args.eval_games, base_seed=60_000 + ep)
             print(f"  [评估@{ep}] Greedy vs Heuristic: {gr_heur}", flush=True)
-            print(f"  [评估@{ep}] Stoch vs Random: {st_rand}", flush=True)
+            print(f"  [评估@{ep}] Greedy vs Oracle: {gr_oracle}", flush=True)
             print(f"  [评估@{ep}] Stoch vs Heuristic: {st_heur}", flush=True)
+            print(f"  [评估@{ep}] Stoch vs Oracle: {st_oracle}", flush=True)
             history.append({
                 "episode": ep,
-                "greedy_vs_random_score": gr_rand.score,
                 "greedy_vs_heuristic_score": gr_heur.score,
-                "stochastic_vs_random_score": st_rand.score,
+                "greedy_vs_oracle_score": gr_oracle.score,
                 "stochastic_vs_heuristic_score": st_heur.score,
+                "stochastic_vs_oracle_score": st_oracle.score,
             })
             with open(out_dir / "history.json", "w", encoding="utf-8") as f:
                 json.dump(history, f, ensure_ascii=False, indent=2)

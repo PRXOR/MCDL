@@ -10,7 +10,7 @@ import yaml
 sys.path.insert(0, ".")
 
 from junqi.agents.heuristic_agent import HeuristicAgent
-from junqi.agents.random_agent import RandomAgent
+from junqi.agents.oracle_expert import OracleExpertAgent
 from junqi.game.config import game_config_from_dict
 from junqi.train.evaluate import evaluate
 from junqi.train.sb3_env import SB3AgentAdapter
@@ -43,8 +43,8 @@ def main() -> None:
     model = PPO.load(args.checkpoint, device=device)
     policy = SB3AgentAdapter(model, deterministic=not args.stochastic)
     opponents = {
-        "random": RandomAgent(seed=args.seed + 11),
         "heuristic": HeuristicAgent(seed=args.seed + 12),
+        "oracle": OracleExpertAgent(seed=args.seed + 13),
     }
     mode = "stochastic" if args.stochastic else "deterministic"
     print(f"checkpoint={args.checkpoint}", flush=True)

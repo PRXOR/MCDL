@@ -18,8 +18,8 @@ import torch
 import yaml
 
 from ..agents.nfsp import AveragePolicyAgent, BestResponsePolicyAgent, NFSPAgent
-from ..agents.random_agent import RandomAgent
 from ..agents.heuristic_agent import HeuristicAgent
+from ..agents.oracle_expert import OracleExpertAgent
 from ..game.config import game_config_from_dict
 from ..game.env import JunqiEnv
 from .evaluate import evaluate
@@ -150,8 +150,8 @@ def main() -> None:
         f"expert_sl_fraction={agent.expert_sl_fraction:.2f}"
     )
 
-    rand_opp = RandomAgent(seed=seed + 1)
     heur_opp = HeuristicAgent(seed=seed + 2)
+    oracle_opp = OracleExpertAgent(seed=seed + 3)
     br_agent = BestResponsePolicyAgent(agent)
     avg_greedy = AveragePolicyAgent(agent, stochastic=False)
     avg_stochastic = AveragePolicyAgent(agent, stochastic=True)
@@ -175,32 +175,32 @@ def main() -> None:
             )
 
         if ep % eval_every == 0:
-            br_rand = evaluate(br_agent, rand_opp, game_cfg, games=eval_games, base_seed=20000 + ep)
             br_heur = evaluate(br_agent, heur_opp, game_cfg, games=eval_games, base_seed=30000 + ep)
-            gr_rand = evaluate(avg_greedy, rand_opp, game_cfg, games=eval_games, base_seed=40000 + ep)
+            br_oracle = evaluate(br_agent, oracle_opp, game_cfg, games=eval_games, base_seed=40000 + ep)
             gr_heur = evaluate(avg_greedy, heur_opp, game_cfg, games=eval_games, base_seed=50000 + ep)
-            st_rand = evaluate(avg_stochastic, rand_opp, game_cfg, games=eval_games, base_seed=60000 + ep)
+            gr_oracle = evaluate(avg_greedy, oracle_opp, game_cfg, games=eval_games, base_seed=60000 + ep)
             st_heur = evaluate(avg_stochastic, heur_opp, game_cfg, games=eval_games, base_seed=70000 + ep)
-            print(f"  [评估@{ep}] BR vs Random: {br_rand}")
+            st_oracle = evaluate(avg_stochastic, oracle_opp, game_cfg, games=eval_games, base_seed=80000 + ep)
             print(f"  [评估@{ep}] BR vs Heuristic: {br_heur}")
-            print(f"  [评估@{ep}] GreedyAvg vs Random: {gr_rand}")
+            print(f"  [评估@{ep}] BR vs Oracle: {br_oracle}")
             print(f"  [评估@{ep}] GreedyAvg vs Heuristic: {gr_heur}")
-            print(f"  [评估@{ep}] StochAvg vs Random: {st_rand}")
+            print(f"  [评估@{ep}] GreedyAvg vs Oracle: {gr_oracle}")
             print(f"  [评估@{ep}] StochAvg vs Heuristic: {st_heur}")
+            print(f"  [评估@{ep}] StochAvg vs Oracle: {st_oracle}")
             history.append({
                 "episode": ep,
-                "br_vs_random_winrate": br_rand.win_rate,
-                "br_vs_random_score": br_rand.score,
                 "br_vs_heuristic_winrate": br_heur.win_rate,
                 "br_vs_heuristic_score": br_heur.score,
-                "greedy_vs_random_winrate": gr_rand.win_rate,
-                "greedy_vs_random_score": gr_rand.score,
+                "br_vs_oracle_winrate": br_oracle.win_rate,
+                "br_vs_oracle_score": br_oracle.score,
                 "greedy_vs_heuristic_winrate": gr_heur.win_rate,
                 "greedy_vs_heuristic_score": gr_heur.score,
-                "stochastic_vs_random_winrate": st_rand.win_rate,
-                "stochastic_vs_random_score": st_rand.score,
+                "greedy_vs_oracle_winrate": gr_oracle.win_rate,
+                "greedy_vs_oracle_score": gr_oracle.score,
                 "stochastic_vs_heuristic_winrate": st_heur.win_rate,
                 "stochastic_vs_heuristic_score": st_heur.score,
+                "stochastic_vs_oracle_winrate": st_oracle.win_rate,
+                "stochastic_vs_oracle_score": st_oracle.score,
             })
             with open(out_dir / "history.json", "w", encoding="utf-8") as f:
                 json.dump(history, f, ensure_ascii=False, indent=2)

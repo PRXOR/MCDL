@@ -12,6 +12,7 @@ sys.path.insert(0, ".")
 
 from junqi.game.config import game_config_from_dict
 from junqi.agents.heuristic_agent import HeuristicAgent
+from junqi.agents.oracle_expert import OracleExpertAgent
 from junqi.agents.random_agent import RandomAgent
 from junqi.train.evaluate import evaluate
 from junqi.train.sb3_env import JunqiSB3Env
@@ -264,8 +265,8 @@ def main() -> None:
     )
     try:
         eval_agent = RLlibAgentAdapter(algo, explore=args.eval_explore, action_mask=args.action_mask)
-        eval_random = RandomAgent(seed=args.seed + 11)
         eval_heur = HeuristicAgent(seed=args.seed + 12)
+        eval_oracle = OracleExpertAgent(seed=args.seed + 13)
         history = []
         for i in range(1, args.iterations + 1):
             result = algo.train()
@@ -288,16 +289,16 @@ def main() -> None:
                 ckpt_path = getattr(ckpt, "checkpoint", ckpt)
                 print(f"  [checkpoint@{i}] {ckpt_path}", flush=True)
             if args.eval_every and (i % args.eval_every == 0):
-                vs_random = evaluate(eval_agent, eval_random, game_cfg, games=args.eval_games, base_seed=20_000 + i)
                 vs_heur = evaluate(eval_agent, eval_heur, game_cfg, games=args.eval_games, base_seed=30_000 + i)
+                vs_oracle = evaluate(eval_agent, eval_oracle, game_cfg, games=args.eval_games, base_seed=40_000 + i)
                 row = {
                     "iteration": i,
-                    "vs_random_score": vs_random.score,
                     "vs_heuristic_score": vs_heur.score,
+                    "vs_oracle_score": vs_oracle.score,
                 }
                 history.append(row)
-                print(f"  [eval@{i}] vs_random {vs_random}", flush=True)
                 print(f"  [eval@{i}] vs_heuristic {vs_heur}", flush=True)
+                print(f"  [eval@{i}] vs_oracle {vs_oracle}", flush=True)
                 with open(out_dir / "history.yaml", "w", encoding="utf-8") as f:
                     yaml.safe_dump(history, f, allow_unicode=True)
         checkpoint = algo.save(str(out_dir))

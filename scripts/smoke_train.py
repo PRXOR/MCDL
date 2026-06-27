@@ -11,8 +11,8 @@ sys.path.insert(0, ".")
 from junqi.game.config import GameConfig
 from junqi.game.env import JunqiEnv
 from junqi.agents.nfsp import NFSPAgent, AveragePolicyAgent
-from junqi.agents.random_agent import RandomAgent
 from junqi.agents.heuristic_agent import HeuristicAgent
+from junqi.agents.oracle_expert import OracleExpertAgent
 from junqi.train.selfplay import run_selfplay_episode
 from junqi.train.evaluate import evaluate
 
@@ -49,8 +49,8 @@ agent = NFSPAgent(cfg, net_cfg, nfsp_cfg, device=device, seed=0)
 env = JunqiEnv(cfg)
 avg = AveragePolicyAgent(agent)
 avg_stochastic = AveragePolicyAgent(agent, stochastic=True)
-rand = RandomAgent(seed=99)
 heur = HeuristicAgent(seed=98)
+oracle = OracleExpertAgent(seed=99)
 
 EPISODES = int(os.environ.get("EPISODES", "2000"))
 EVAL_EVERY = int(os.environ.get("EVAL_EVERY", "250"))
@@ -63,10 +63,10 @@ print(
     f"eta={ETA} min_buffer={MIN_BUFFER} learn_every={LEARN_EVERY} max_moves={MAX_MOVES}",
     flush=True,
 )
-print("before greedy vs_random", evaluate(avg, rand, cfg, games=EVAL_GAMES), flush=True)
+print("before greedy vs_oracle", evaluate(avg, oracle, cfg, games=EVAL_GAMES), flush=True)
 print(
-    "before stochastic vs_random",
-    evaluate(avg_stochastic, rand, cfg, games=EVAL_GAMES),
+    "before stochastic vs_oracle",
+    evaluate(avg_stochastic, oracle, cfg, games=EVAL_GAMES),
     flush=True,
 )
 
@@ -74,14 +74,14 @@ t0 = time.time()
 for ep in range(1, EPISODES + 1):
     run_selfplay_episode(env, agent, seed=ep)
     if ep % EVAL_EVERY == 0:
-        rr = evaluate(avg, rand, cfg, games=EVAL_GAMES, base_seed=50000 + ep)
-        rr_s = evaluate(avg_stochastic, rand, cfg, games=EVAL_GAMES, base_seed=60000 + ep)
+        rr = evaluate(avg, oracle, cfg, games=EVAL_GAMES, base_seed=50000 + ep)
+        rr_s = evaluate(avg_stochastic, oracle, cfg, games=EVAL_GAMES, base_seed=60000 + ep)
         print(
             f"ep{ep} t={time.time()-t0:.0f}s eps={agent.rl.epsilon():.3f} "
             f"rl_buf={len(agent.rl.buffer)} sl_buf={len(agent.sl_buffer)} "
             f"rl_steps={agent.rl.learn_steps} sl_steps={agent.sl_learn_steps} | "
-            f"greedy_random win_rate={rr.win_rate:.3f} score={rr.score:.3f} | "
-            f"stochastic_random win_rate={rr_s.win_rate:.3f} score={rr_s.score:.3f}",
+            f"greedy_oracle win_rate={rr.win_rate:.3f} score={rr.score:.3f} | "
+            f"stochastic_oracle win_rate={rr_s.win_rate:.3f} score={rr_s.score:.3f}",
             flush=True,
         )
 

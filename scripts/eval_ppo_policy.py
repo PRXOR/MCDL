@@ -11,8 +11,8 @@ import yaml
 sys.path.insert(0, ".")
 
 from junqi.agents.heuristic_agent import HeuristicAgent
+from junqi.agents.oracle_expert import OracleExpertAgent
 from junqi.agents.ppo import PPOAgent, PPOAnnealedStochasticAgent, PPOGreedyAgent, PPOStochasticAgent
-from junqi.agents.random_agent import RandomAgent
 from junqi.game.config import game_config_from_dict
 from junqi.train.evaluate import evaluate
 from junqi.train.train import resolve_device
@@ -35,7 +35,7 @@ def main() -> None:
     parser.add_argument("--temperature-end", type=float, default=None, help="annealed stochastic end temperature")
     parser.add_argument("--temperature-power", type=float, default=1.0, help="annealing curve power")
     parser.add_argument("--modes", nargs="+", default=["greedy", "stochastic"], choices=["greedy", "stochastic"])
-    parser.add_argument("--opponents", nargs="+", default=["random", "heuristic"], choices=["random", "heuristic"])
+    parser.add_argument("--opponents", nargs="+", default=["heuristic", "oracle"], choices=["heuristic", "oracle"])
     args = parser.parse_args()
 
     cfg_dict = load_config(args.config)
@@ -72,8 +72,8 @@ def main() -> None:
     }
     mode_labels = {"greedy": "greedy", "stochastic": stochastic_label}
     all_opponents = {
-        "random": RandomAgent(seed=args.seed + 11),
         "heuristic": HeuristicAgent(seed=args.seed + 12),
+        "oracle": OracleExpertAgent(seed=args.seed + 13),
     }
     for mode_name in args.modes:
         policy = all_modes[mode_name]

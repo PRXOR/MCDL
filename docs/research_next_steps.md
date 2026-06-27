@@ -2098,3 +2098,22 @@ python -u scripts/train_rllib_ppo.py --config configs/junqi_full.yaml --iteratio
 - `oracle_mix` 作为 RL 对手是有效方向，显著优于直接 BC。
 - 当前 v8 刷新 vs heuristic 最优：从 v6 的 `0.770` 提升到 `0.815`。
 - 代价是 vs random 从 v6 的 `0.885` 降到 `0.850`，后续需要加入 random/heuristic/oracle 的更平衡 curriculum 或多阶段回补。
+
+### 2026-06-28 评测口径变更
+
+后续默认评测取消 `vs_random`，改为：
+
+- `vs_heuristic`：衡量对可见信息启发式基线的稳定性。
+- `vs_oracle`：衡量对完全明棋强对手的抗压能力。
+
+`random` 仍可作为训练 curriculum 或数据生成对手使用，但不再作为默认评测指标输出。
+
+已更新：
+
+- `scripts/eval_rllib_policy.py`
+- `scripts/train_rllib_ppo.py` 的 `--eval-every` 输出和 `history.yaml`
+- `scripts/eval_sb3_policy.py`
+- `scripts/eval_ppo_policy.py`
+- `scripts/eval_policy_modes.py`
+- `scripts/eval_oracle_expert.py`
+- legacy NFSP/PPO smoke 与训练评测输出

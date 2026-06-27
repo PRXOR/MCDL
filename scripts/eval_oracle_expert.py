@@ -14,7 +14,6 @@ sys.path.insert(0, ".")
 
 from junqi.agents.heuristic_agent import HeuristicAgent
 from junqi.agents.oracle_expert import OracleExpertAgent
-from junqi.agents.random_agent import RandomAgent
 from junqi.game.config import game_config_from_dict
 from junqi.train.evaluate import evaluate
 
@@ -32,8 +31,8 @@ def main() -> None:
 
     oracle = OracleExpertAgent(seed=args.seed)
     opponents = {
-        "random": RandomAgent(seed=args.seed + 11),
         "heuristic": HeuristicAgent(seed=args.seed + 12),
+        "oracle": OracleExpertAgent(seed=args.seed + 13),
     }
     print(f"agent=oracle_full_info config={args.config} games={args.games}", flush=True)
     for name, opponent in opponents.items():

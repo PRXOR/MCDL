@@ -18,7 +18,7 @@ sys.path.insert(0, ".")
 
 from junqi.agents.heuristic_agent import HeuristicAgent
 from junqi.agents.nfsp import AveragePolicyAgent, BestResponsePolicyAgent, NFSPAgent
-from junqi.agents.random_agent import RandomAgent
+from junqi.agents.oracle_expert import OracleExpertAgent
 from junqi.game.config import game_config_from_dict
 from junqi.train.evaluate import evaluate
 from junqi.train.train import resolve_device
@@ -59,8 +59,8 @@ def main() -> None:
     print(f"device={device} games={args.games}", flush=True)
 
     opponents = {
-        "random": RandomAgent(seed=args.seed + 11),
         "heuristic": HeuristicAgent(seed=args.seed + 12),
+        "oracle": OracleExpertAgent(seed=args.seed + 13),
     }
     modes = {
         "br": BestResponsePolicyAgent(agent),

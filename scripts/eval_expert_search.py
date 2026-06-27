@@ -12,7 +12,7 @@ sys.path.insert(0, ".")
 
 from junqi.agents.expert_search import ExpertSearchAgent
 from junqi.agents.heuristic_agent import HeuristicAgent
-from junqi.agents.random_agent import RandomAgent
+from junqi.agents.oracle_expert import OracleExpertAgent
 from junqi.game.config import game_config_from_dict
 from junqi.train.evaluate import evaluate
 
@@ -29,8 +29,8 @@ def main() -> None:
     parser.add_argument(
         "--opponents",
         nargs="+",
-        choices=["random", "heuristic"],
-        default=["random", "heuristic"],
+        choices=["heuristic", "oracle"],
+        default=["heuristic", "oracle"],
     )
     args = parser.parse_args()
 
@@ -55,12 +55,12 @@ def main() -> None:
         )
         print("checkpoint=<random init>")
 
-    if "random" in args.opponents:
-        rand = RandomAgent(seed=11)
-        print("expert vs random   ", evaluate(expert, rand, cfg, games=args.games, base_seed=10_000))
     if "heuristic" in args.opponents:
         heur = HeuristicAgent(seed=12)
         print("expert vs heuristic", evaluate(expert, heur, cfg, games=args.games, base_seed=20_000))
+    if "oracle" in args.opponents:
+        oracle = OracleExpertAgent(seed=13)
+        print("expert vs oracle   ", evaluate(expert, oracle, cfg, games=args.games, base_seed=30_000))
 
 
 if __name__ == "__main__":
