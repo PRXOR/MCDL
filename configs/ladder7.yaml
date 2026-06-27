@@ -1,0 +1,55 @@
+# 第二阶段课程：rank-only ladder7
+# 目标：在 minimal 5x5/5子 达标后，增加棋盘、兵力和局长，但仍避免炸弹/地雷高方差特殊规则。
+
+game:
+  name: ladder7
+  height: 6
+  width: 6
+  setup_rows: 2
+  max_moves: 180
+  mine_kills_both: true
+
+  shaping: true
+  shaping_scale: 0.1
+  step_penalty: 0.001
+
+  # 每方 7 子：军旗 + rank1×2 + rank2×2 + rank3×1 + rank4×1。
+  pieces:
+    FLAG: 1
+    ENGINEER: 2
+    PLATOON: 2
+    COMPANY: 1
+    COMMANDER: 1
+
+network:
+  type: cnn
+  hidden_sizes: [128]
+
+nfsp:
+  anticipatory_eta: 0.1
+  rl_buffer_size: 100000
+  sl_buffer_size: 200000
+  batch_size: 64
+  rl_lr: 0.001
+  sl_lr: 0.001
+  gamma: 1.0
+  target_update_every: 1000
+  double_dqn: false
+  canonical_view: false
+  rl_only_br_transitions: true
+  epsilon_start: 0.10
+  epsilon_end: 0.01
+  epsilon_decay_steps: 100000
+  min_buffer_to_learn: 500
+  learn_every: 4
+  sl_freeze_steps: 0
+
+train:
+  episodes: 20000
+  seed: 0
+  device: auto
+  checkpoint_every: 1000
+  eval_every: 1000
+  eval_games: 200
+  log_every: 200
+  out_dir: runs/ladder7

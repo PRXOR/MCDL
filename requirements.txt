@@ -1,0 +1,14 @@
+# Core deep-learning / numerics
+# torch is expected to be installed already (CUDA build); pinned loosely.
+torch>=2.2
+numpy>=1.26
+pyyaml>=6.0
+tqdm>=4.66
+
+# Optional external RL baseline
+gymnasium>=0.29
+stable-baselines3>=2.3
+ray[rllib]>=2.9
+
+# Testing
+pytest>=8.0

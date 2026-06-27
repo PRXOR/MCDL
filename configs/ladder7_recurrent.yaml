@@ -1,0 +1,44 @@
+# ladder7 PPO recurrent policy: CNN encoder + GRU memory.
+
+game:
+  name: ladder7_recurrent
+  height: 6
+  width: 6
+  setup_rows: 2
+  max_moves: 180
+  mine_kills_both: true
+
+  shaping: true
+  shaping_scale: 0.1
+  step_penalty: 0.001
+
+  pieces:
+    FLAG: 1
+    ENGINEER: 2
+    PLATOON: 2
+    COMPANY: 1
+    COMMANDER: 1
+
+network:
+  type: recurrent_cnn
+  hidden_sizes: [128]
+  recurrent_size: 128
+
+nfsp:
+  anticipatory_eta: 0.1
+  rl_buffer_size: 100000
+  sl_buffer_size: 200000
+  batch_size: 64
+  rl_lr: 0.001
+  sl_lr: 0.001
+  gamma: 1.0
+  target_update_every: 1000
+  double_dqn: false
+  canonical_view: false
+  rl_only_br_transitions: true
+  epsilon_start: 0.10
+  epsilon_end: 0.01
+  epsilon_decay_steps: 100000
+  min_buffer_to_learn: 500
+  learn_every: 4
+  sl_freeze_steps: 0

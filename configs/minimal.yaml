@@ -1,0 +1,58 @@
+# 极简军棋（双人）深度强化学习配置 —— minimal preset
+# 所有棋盘 / 棋子 / 超参在此一处定义；改这里即可换规模，无需改训练代码。
+
+game:
+  name: minimal
+  height: 5                # 棋盘行数
+  width: 5                 # 棋盘列数
+  setup_rows: 1            # 每方后方布局区占用的行数（行 0 与 H-1）
+  max_moves: 120           # 超过判和（reward 0）
+  mine_kills_both: true    # rank-only minimal 不使用地雷；此项仅为完整军棋扩展保留
+
+  # reward shaping：缓解稀疏奖励 + 高平局率。终局 ±1 仍主导，材料增量按比例很小。
+  shaping: true            # 启用吃子奖励/被吃惩罚（材料价值见 pieces.MATERIAL_VALUE）
+  shaping_scale: 0.1       # 材料 shaping 整体缩放（单次吃子 << 终局 1.0）
+  step_penalty: 0.001      # 每步对行动方的小惩罚，抑制拖延、鼓励尽快决胜
+
+  # 每方棋子组成：piece 名 -> 数量。总数应 <= setup_rows * width。
+  # rank-only minimal：去掉炸弹/地雷/扫雷，只保留 1<2<3<4 的单调大小关系。
+  # 默认每方 5 子：1 旗 + rank1/rank2/rank3/rank4 各 1。
+  pieces:
+    FLAG: 1
+    ENGINEER: 1   # rank 1
+    PLATOON: 1
+    COMPANY: 1
+    COMMANDER: 1 # rank 4
+
+network:
+  type: cnn                # mlp | cnn；probe 显示 CNN 更适合棋盘局部战术
+  hidden_sizes: [128]
+
+nfsp:
+  anticipatory_eta: 0.1    # 以 eta 概率走最佳响应(RL)，否则走平均策略(SL)
+  rl_buffer_size: 100000   # DQN 环形回放
+  sl_buffer_size: 200000   # SL reservoir（均匀历史抽样）
+  batch_size: 64
+  rl_lr: 0.001
+  sl_lr: 0.001
+  gamma: 1.0               # 零和终局奖励，回合短，可用 1.0
+  target_update_every: 1000   # 目标网络同步步数
+  double_dqn: false           # 可选 Double DQN；probe 中未稳定优于标准 DQN
+  canonical_view: false       # 可选朝向归一化；玩家1观测/动作旋转到玩家0坐标系
+  rl_only_br_transitions: true # DQN replay 只收最佳响应模式下的 transition（更贴近 NFSP）
+  epsilon_start: 0.10
+  epsilon_end: 0.01
+  epsilon_decay_steps: 100000
+  min_buffer_to_learn: 500    # 缓冲区达到此量才开始学习
+  learn_every: 4              # 小棋局先降低梯度频率，提高实验吞吐
+  sl_freeze_steps: 0          # 专家预训练微调时可临时设大，防止 SL 早期遗忘
+
+train:
+  episodes: 20000          # 自博弈对局数
+  seed: 0
+  device: auto             # auto | cpu | cuda
+  checkpoint_every: 2000   # 每多少局存一次
+  eval_every: 2000         # 每多少局评估一次
+  eval_games: 200          # 每次评估对局数
+  log_every: 200           # 每多少局打印一次进度
+  out_dir: runs/minimal    # checkpoint 与日志输出目录

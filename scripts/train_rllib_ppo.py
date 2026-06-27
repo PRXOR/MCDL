@@ -1,0 +1,316 @@
+"""Train a Ray/RLlib PPO baseline on the Junqi Gymnasium wrapper."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+import yaml
+
+sys.path.insert(0, ".")
+
+from junqi.game.config import game_config_from_dict
+from junqi.agents.heuristic_agent import HeuristicAgent
+from junqi.agents.random_agent import RandomAgent
+from junqi.train.evaluate import evaluate
+from junqi.train.sb3_env import JunqiSB3Env
+from junqi.train.rllib_mask import JunqiRLlibMaskedEnv, register_action_mask_model
+from junqi.train.train import resolve_device, set_seed
+from scripts.eval_rllib_policy import RLlibAgentAdapter
+from junqi.agents.base import Agent
+
+
+def load_config(path: str) -> dict:
+    with open(path, "r", encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
+def make_env_creator(
+    game_cfg,
+    opponent: str,
+    seed: int,
+    *,
+    action_mask: bool = False,
+    opponent_ref: list | None = None,
+):
+    """Create an RLlib env creator.
+
+    If *opponent_ref* is provided it is a mutable ``[Agent | None]`` whose
+    first element may be set to a self-play opponent Agent.  The env reads
+    ``opponent_ref[0]`` at construction time so the opponent can be injected
+    after the env name is registered but before the *training* algorithm
+    builds its rollout env.
+    """
+
+    def _creator(env_config=None):
+        env_config = env_config or {}
+        env_cls = JunqiRLlibMaskedEnv if action_mask else JunqiSB3Env
+        opp = opponent_ref[0] if opponent_ref else None
+        return env_cls(
+            game_cfg,
+            opponent=opp,
+            opponent_name=env_config.get("opponent", opponent),
+            seed=int(env_config.get("seed", seed)),
+            alternate_player=bool(env_config.get("alternate_player", True)),
+        )
+
+    return _creator
+
+
+def _configure_ppo(args, env_name: str, env_config: dict):
+    from ray.rllib.algorithms.ppo import PPOConfig
+
+    config = PPOConfig()
+    # Prefer the old API stack because it is less verbose for simple external baselines.
+    api_stack = getattr(config, "api_stack", None)
+    if api_stack is not None:
+        try:
+            config = config.api_stack(
+                enable_rl_module_and_learner=False,
+                enable_env_runner_and_connector_v2=False,
+            )
+        except TypeError:
+            pass
+    config = config.environment(env=env_name, env_config=env_config)
+    config = config.framework("torch")
+    rollouts = getattr(config, "rollouts", None)
+    if rollouts is not None:
+        try:
+            config = config.rollouts(num_rollout_workers=0)
+        except (TypeError, ValueError):
+            config = config.env_runners(num_env_runners=0)
+    resources = getattr(config, "resources", None)
+    if resources is not None:
+        num_gpus = 0 if args.device == "cpu" else 1 if args.device == "cuda" else 0
+        config = config.resources(num_gpus=num_gpus)
+    config = config.training(
+        lr=args.learning_rate,
+        gamma=args.gamma,
+        entropy_coeff=args.entropy_coeff,
+        train_batch_size=args.train_batch_size,
+        minibatch_size=args.minibatch_size,
+        num_epochs=args.num_epochs,
+    )
+    if args.action_mask:
+        experimental = getattr(config, "experimental", None)
+        if experimental is not None:
+            try:
+                config = config.experimental(_disable_preprocessor_api=True)
+            except TypeError:
+                pass
+        model_config = {}
+        if args.fcnet_hiddens:
+            model_config["fcnet_hiddens"] = args.fcnet_hiddens
+            model_config["fcnet_activation"] = args.fcnet_activation
+        custom_model_config = {}
+        if args.masked_cnn:
+            custom_model_config = {
+                "use_cnn": True,
+                "height": env_config["height"],
+                "width": env_config["width"],
+                "channels": args.cnn_channels,
+                "hidden": args.cnn_hidden,
+            }
+        model_config.update({
+            "custom_model": "junqi_action_mask_model",
+            "custom_model_config": custom_model_config,
+        })
+        config = config.training(model=model_config)
+    return config
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Train RLlib PPO Junqi baseline")
+    parser.add_argument("--config", default="configs/ladder7.yaml")
+    parser.add_argument("--iterations", type=int, default=20)
+    parser.add_argument("--opponent", choices=["heuristic", "random", "mixed"], default="heuristic")
+    parser.add_argument("--selfplay", action="store_true", help="train against a frozen copy of the policy (self-play)")
+    parser.add_argument("--selfplay-update-every", type=int, default=5, help="sync opponent weights every N iterations")
+    parser.add_argument("--psro", action="store_true", help="PSRO opponent pool: heuristic + random + frozen policy snapshots")
+    parser.add_argument("--psro-snapshot-every", type=int, default=5, help="add a new policy snapshot to the pool every N iterations")
+    parser.add_argument("--psro-max-pool", type=int, default=6, help="maximum total opponents in the pool")
+    parser.add_argument("--learning-rate", type=float, default=3e-4)
+    parser.add_argument("--train-batch-size", type=int, default=2048)
+    parser.add_argument("--minibatch-size", type=int, default=256)
+    parser.add_argument("--num-epochs", type=int, default=4)
+    parser.add_argument("--gamma", type=float, default=1.0)
+    parser.add_argument("--entropy-coeff", type=float, default=0.003)
+    parser.add_argument("--action-mask", action="store_true", help="use RLlib action-mask observation/model")
+    parser.add_argument("--masked-cnn", action="store_true", help="use CNN extractor inside the action-mask model")
+    parser.add_argument("--fcnet-hiddens", type=int, nargs="*", default=None)
+    parser.add_argument("--fcnet-activation", default="tanh")
+    parser.add_argument("--cnn-channels", type=int, default=64)
+    parser.add_argument("--cnn-hidden", type=int, default=128)
+    parser.add_argument("--device", default="cpu", choices=["cpu", "cuda", "auto"])
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--init-checkpoint", default=None, help="load policy weights from an existing RLlib checkpoint")
+    parser.add_argument("--checkpoint-every", type=int, default=0)
+    parser.add_argument("--eval-every", type=int, default=0)
+    parser.add_argument("--eval-games", type=int, default=100)
+    parser.add_argument("--eval-explore", action="store_true")
+    parser.add_argument("--out-dir", default="runs/rllib_ppo_ladder7")
+    args = parser.parse_args()
+
+    try:
+        import ray
+        from ray.rllib.algorithms.algorithm import Algorithm
+        from ray.tune.registry import register_env
+    except ImportError as exc:
+        raise SystemExit("ray[rllib] is not installed. Run: pip install 'ray[rllib]'") from exc
+
+    cfg_dict = load_config(args.config)
+    game_cfg = game_config_from_dict(cfg_dict.get("game", {}))
+    device = resolve_device(args.device)
+    set_seed(args.seed)
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    env_name = "junqi_rllib"
+    env_config = {
+        "opponent": args.opponent,
+        "seed": args.seed,
+        "alternate_player": True,
+        "height": game_cfg.height,
+        "width": game_cfg.width,
+    }
+    if args.action_mask:
+        register_action_mask_model()
+
+    # Mutable holder: env creator reads opponent_ref[0] at construction time.
+    _opponent_ref: list = [None]
+
+    register_env(env_name, make_env_creator(
+        game_cfg, args.opponent, args.seed,
+        action_mask=args.action_mask, opponent_ref=_opponent_ref,
+    ))
+
+    ray.init(ignore_reinit_error=True, include_dashboard=False, num_cpus=1)
+
+    # ---- create PPO config once (calling _configure_ppo twice breaks in RLlib 2.x) ----
+    config = _configure_ppo(args, env_name, env_config)
+
+    # ---- build opponent infrastructure (self-play or PSRO) ----
+    opp_algo = None
+    psro_pool = None
+    use_selfplay = args.selfplay or args.psro
+
+    if use_selfplay:
+        import copy
+        import numpy as np
+        from junqi.train.sb3_env import PSROPool
+
+        build_fn = getattr(config, "build_algo", None)
+        opp_algo = build_fn() if build_fn is not None else config.build()
+        if args.init_checkpoint:
+            init_path = str(Path(args.init_checkpoint).resolve())
+            src_algo = Algorithm.from_checkpoint(init_path)
+            try:
+                opp_algo.set_weights(src_algo.get_weights())
+            finally:
+                src_algo.stop()
+
+        opp_adapter = RLlibAgentAdapter(
+            opp_algo, explore=True, action_mask=args.action_mask,
+            rng=np.random.default_rng(args.seed + 999),
+        )
+
+        if args.psro:
+            # PSRO: pool of heuristic + random + learned snapshots
+            scripted = [
+                HeuristicAgent(seed=args.seed + 101),
+                RandomAgent(seed=args.seed + 102),
+            ]
+            init_snap = copy.deepcopy(opp_algo.get_weights())
+            setters = [lambda s=init_snap: opp_algo.set_weights(s)]
+            psro_pool = PSROPool(
+                scripted=scripted,
+                adapter=opp_adapter,
+                weight_setters=setters,
+                seed=args.seed + 500,
+            )
+            _opponent_ref[0] = psro_pool
+            print(
+                f"[psro] pool size={psro_pool.pool_size}"
+                f" (2 scripted + 1 learned),"
+                f" snapshot every {args.psro_snapshot_every} iters,"
+                f" max pool={args.psro_max_pool}",
+                flush=True,
+            )
+        else:
+            # Plain self-play: single frozen opponent
+            _opponent_ref[0] = opp_adapter
+            print(
+                f"[selfplay] opponent initialised,"
+                f" sync every {args.selfplay_update_every} iters",
+                flush=True,
+            )
+
+    build_algo = getattr(config, "build_algo", None)
+    algo: Algorithm = build_algo() if build_algo is not None else config.build()
+    if args.init_checkpoint:
+        init_path = str(Path(args.init_checkpoint).resolve())
+        src_algo = Algorithm.from_checkpoint(init_path)
+        try:
+            algo.set_weights(src_algo.get_weights())
+            print(f"[init] weights <- {init_path}", flush=True)
+        finally:
+            src_algo.stop()
+    print(
+        f"[config] iterations={args.iterations}"
+        f" opponent={'psro' if args.psro else 'selfplay' if args.selfplay else args.opponent}"
+        f" device={device} out={out_dir}",
+        flush=True,
+    )
+    try:
+        eval_agent = RLlibAgentAdapter(algo, explore=args.eval_explore, action_mask=args.action_mask)
+        eval_random = RandomAgent(seed=args.seed + 11)
+        eval_heur = HeuristicAgent(seed=args.seed + 12)
+        history = []
+        for i in range(1, args.iterations + 1):
+            result = algo.train()
+            reward_mean = result.get("episode_reward_mean", result.get("env_runners", {}).get("episode_return_mean"))
+            length_mean = result.get("episode_len_mean", result.get("env_runners", {}).get("episode_len_mean"))
+            print(f"[{i}/{args.iterations}] reward_mean={reward_mean} len_mean={length_mean}", flush=True)
+            if args.selfplay and not args.psro and opp_algo is not None and args.selfplay_update_every and (i % args.selfplay_update_every == 0):
+                opp_algo.set_weights(algo.get_weights())
+                print(f"  [selfplay] opponent weights synced at iteration {i}", flush=True)
+            if args.psro and psro_pool is not None and args.psro_snapshot_every and (i % args.psro_snapshot_every == 0):
+                snap = copy.deepcopy(algo.get_weights())
+                psro_pool.add_snapshot(lambda s=snap: opp_algo.set_weights(s))
+                if psro_pool.pool_size > args.psro_max_pool:
+                    psro_pool.weight_setters.pop(0)
+                    n = psro_pool.pool_size
+                    psro_pool.probabilities = np.full(n, 1.0 / n)
+                print(f"  [psro] snapshot added, pool size={psro_pool.pool_size}", flush=True)
+            if args.checkpoint_every and (i % args.checkpoint_every == 0):
+                ckpt = algo.save(str(out_dir / f"checkpoint_{i}"))
+                ckpt_path = getattr(ckpt, "checkpoint", ckpt)
+                print(f"  [checkpoint@{i}] {ckpt_path}", flush=True)
+            if args.eval_every and (i % args.eval_every == 0):
+                vs_random = evaluate(eval_agent, eval_random, game_cfg, games=args.eval_games, base_seed=20_000 + i)
+                vs_heur = evaluate(eval_agent, eval_heur, game_cfg, games=args.eval_games, base_seed=30_000 + i)
+                row = {
+                    "iteration": i,
+                    "vs_random_score": vs_random.score,
+                    "vs_heuristic_score": vs_heur.score,
+                }
+                history.append(row)
+                print(f"  [eval@{i}] vs_random {vs_random}", flush=True)
+                print(f"  [eval@{i}] vs_heuristic {vs_heur}", flush=True)
+                with open(out_dir / "history.yaml", "w", encoding="utf-8") as f:
+                    yaml.safe_dump(history, f, allow_unicode=True)
+        checkpoint = algo.save(str(out_dir))
+        checkpoint_path = getattr(checkpoint, "checkpoint", checkpoint)
+        with open(out_dir / "config.yaml", "w", encoding="utf-8") as f:
+            yaml.safe_dump(cfg_dict, f, allow_unicode=True)
+        print(f"[saved] {checkpoint_path}", flush=True)
+    finally:
+        if opp_algo is not None:
+            opp_algo.stop()
+        algo.stop()
+        ray.shutdown()
+
+
+if __name__ == "__main__":
+    main()
