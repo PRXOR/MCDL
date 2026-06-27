@@ -124,7 +124,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Train RLlib PPO Junqi baseline")
     parser.add_argument("--config", default="configs/ladder7.yaml")
     parser.add_argument("--iterations", type=int, default=20)
-    parser.add_argument("--opponent", choices=["heuristic", "random", "mixed"], default="heuristic")
+    parser.add_argument("--opponent", choices=["heuristic", "random", "mixed", "oracle", "oracle_mix"], default="heuristic")
     parser.add_argument("--selfplay", action="store_true", help="train against a frozen copy of the policy (self-play)")
     parser.add_argument("--selfplay-update-every", type=int, default=5, help="sync opponent weights every N iterations")
     parser.add_argument("--psro", action="store_true", help="PSRO opponent pool: heuristic + random + frozen policy snapshots")

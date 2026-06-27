@@ -6,6 +6,7 @@ import numpy as np
 
 from ..agents.base import Agent
 from ..agents.heuristic_agent import HeuristicAgent
+from ..agents.oracle_expert import OracleExpertAgent
 from ..agents.random_agent import RandomAgent
 from ..game.config import GameConfig
 from ..game.env import JunqiEnv
@@ -26,6 +27,8 @@ def make_fixed_opponent(name: str, *, seed: int) -> Agent:
         return RandomAgent(seed=seed)
     if name == "heuristic":
         return HeuristicAgent(seed=seed)
+    if name == "oracle":
+        return OracleExpertAgent(seed=seed)
     raise ValueError(f"unknown SB3 opponent: {name}")
 
 
@@ -104,6 +107,10 @@ class PSROPool(Agent):
 def make_sb3_opponent(name: str, *, seed: int) -> Agent:
     if name == "mixed":
         return OpponentPool(["heuristic", "random"], seed=seed)
+    if name == "oracle_mix":
+        # Mostly visible-information baselines, with occasional full-info oracle
+        # pressure.  Repetition is intentional and acts as simple weighting.
+        return OpponentPool(["heuristic", "heuristic", "random", "oracle"], seed=seed)
     return make_fixed_opponent(name, seed=seed)
 
 

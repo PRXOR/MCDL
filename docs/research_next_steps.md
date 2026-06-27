@@ -1867,3 +1867,234 @@ GUI 全面重写（Canvas 可视化）：
 2. 尝试自博弈训练。
 3. 调整 reward shaping 鼓励进攻（降低和棋奖励）。
 4. 尝试更大模型或更高学习率。
+## 2026-06-27 Oracle Teacher 路线：完全明棋专家作为战术老师
+
+当前 v6 belief2 + R-NaD 流程已经把完整棋盘 action-mask 模型推进到：
+
+- `runs/rllib_mask_full_rules_v6_belief2_rnad_heur_i20_seed0/checkpoint_15`
+- 100 局 explore vs random：score `0.885`
+- 100 局 explore vs heuristic：score `0.770`
+
+这个结果说明 RL pipeline 有效，但 GUI 对局中仍有若干“不像人”的局部动作，例如放任确定工兵、对已知/可推断弱子处理不坚决、对已知下界较高的敌子仍做低质量碰撞。人类专家对 random/heuristic 通常应接近满分，因此下一阶段不应只继续堆 PPO 迭代，而应引入更强的专家先验。
+
+### 核心设定
+
+引入完全明棋 `OracleExpertAgent`，但它只作为 teacher / benchmark / 数据生成器，不作为最终实战策略。
+
+训练结构：
+
+```text
+Full-info Oracle Teacher:
+  可看到双方全部棋子真身，用上帝视角做战术选择。
+
+Fog-of-war Student Policy:
+  仍只输入正常 belief v2 observation，不允许看到暗棋真身。
+
+目标:
+  用 oracle 生成高质量动作分布或 top-k 标签，让 student 在迷雾信息下学习更像专家的战术先验，之后再接 PPO/R-NaD 微调。
+```
+
+### 为什么不能直接硬模仿 oracle
+
+完全明棋专家会利用学生看不到的信息。例如 oracle 知道某个暗棋是排长，因此用连长吃它；但 student 只看到 unknown。如果无条件行为克隆，student 可能学成“看见 unknown 就冲”，造成信息泄露式错误迁移。
+
+因此 oracle 数据必须带泄露控制：
+
+- 优先监督“从迷雾视角也合理”的动作：夺旗、吃已揭示弱子、避免撞已揭示强子、追杀确定工兵、保护军旗区。
+- 对强依赖暗棋真身的动作降低权重，或只作为 soft target 的一部分。
+- 最终 student 输入必须保持 belief v2，不使用 full-info observation。
+
+### 分阶段计划
+
+1. 实现 `OracleExpertAgent` 初版。
+   - 目标是作为上帝视角战术 oracle，先验证它能稳定压制 random/heuristic。
+   - 初版优先级：夺旗、必胜吃子、拆雷、避免送子、追杀工兵、靠近敌方军旗区、材料收益。
+
+2. 建立 oracle benchmark。
+   - `oracle vs random` 目标：score `0.95+`。
+   - `oracle vs heuristic` 目标：score `0.90+`。
+   - 如果达不到，先加强 oracle，不急着蒸馏。
+
+3. 生成专家数据。
+   - 保存 student 的迷雾 observation、legal action mask、oracle top-k 动作及分数、动作是否依赖暗棋真身。
+   - 数据来源包括 oracle vs random、oracle vs heuristic、oracle vs oracle、oracle vs 当前 PPO。
+
+4. Behavior cloning warm-start。
+   - 用迷雾 observation 训练当前 action-mask policy 模型模仿 oracle soft target。
+   - 目标不是复制上帝视角，而是学会减少明显战术错误。
+
+5. PPO/R-NaD 微调。
+   - 从 BC checkpoint 接 v6 belief2 的有效流程：heuristic consolidation -> high-entropy self-play -> low-entropy heuristic consolidation。
+
+### 成功判据
+
+- Oracle 自身对 random/heuristic 达到专家级上限。
+- BC student 在不使用上帝视角输入的前提下，相比 v6 在 random/heuristic 上提升，且 GUI 中“明显怪动作”减少。
+- RL 微调后仍保持低平局率和更强的局部战术一致性。
+
+### 2026-06-27 初版实现结果
+
+已新增：
+
+- `junqi/agents/oracle_expert.py`：完全明棋 `OracleExpertAgent`。
+- `scripts/eval_oracle_expert.py`：oracle 专用评估脚本。
+- `tests/test_oracle_expert.py`：覆盖夺旗、避免明显送子、工兵拆雷等基础行为。
+
+初版 oracle 规则重点：
+
+- 夺旗最高优先级。
+- 使用完整棋子真身判断交战胜负。
+- 必胜吃子、工兵拆雷、处理敌方工兵。
+- 避免明显失败攻击。
+- 向敌方军旗区推进，并考虑己方旗区附近威胁。
+
+评估命令：
+
+```powershell
+python -u scripts/eval_oracle_expert.py --config configs/junqi_full.yaml --games 200 --seed 1
+```
+
+结果：
+
+- oracle vs random：199 胜 1 负 0 和，score `0.995`。
+- oracle vs heuristic：195 胜 5 负 0 和，score `0.975`。
+
+结论：
+
+- oracle 已达到当前 teacher/benchmark 的强度要求。
+- 下一步应生成 oracle 数据，但必须带泄露控制，避免 student 硬模仿只有上帝视角才合理的撞子动作。
+
+### 2026-06-27 Oracle 数据生成器
+
+已新增：
+
+- `OracleExpertAgent.score_actions()`：返回所有合法动作的 oracle 分数。
+- `OracleExpertAgent.top_actions()`：返回按分数排序的 top-k 动作。
+- `OracleExpertAgent.is_leaky_action()`：保守标记攻击未揭示敌子的动作，供 BC 降权或过滤。
+- `scripts/generate_oracle_dataset.py`：生成离线 imitation 数据。
+
+输出 `.npz` 字段：
+
+- `obs`：行动方正常迷雾 observation，不含上帝视角信息。
+- `action_mask`：合法动作 mask。
+- `action`：oracle 最优动作。
+- `topk_actions` / `topk_scores`：oracle top-k soft target。
+- `leaky`：该最优动作是否攻击未揭示敌子。
+- `player`、`game_id`、`move_id`、`winner`：审计元信息。
+
+smoke 命令：
+
+```powershell
+python -u scripts/generate_oracle_dataset.py --config configs/junqi_full.yaml --games 4 --opponent random --top-k 6 --max-samples 20 --seed 0 --out runs/oracle_dataset/smoke_oracle_random.npz
+```
+
+smoke 结果：
+
+- `samples=20`
+- `obs.shape=(20, 2220)`，对应 37 × 12 × 5。
+- `action_mask.shape=(20, 3600)`。
+- oracle 动作全部在合法 mask 内。
+- `leak_rate=0.400`。
+
+下一步：实现 BC warm-start。建议先用 `leaky=False` 样本和 soft top-k target 训练，再逐步加入 leaky 样本的低权重监督。
+
+### 2026-06-28 BC warm-start 初步结果
+
+已新增：
+
+- `scripts/train_oracle_bc.py`：读取 oracle `.npz`，训练与 RLlib PPO 相同的 action-mask 模型，并保存可被 `eval_rllib_policy.py` / `train_rllib_ppo.py --init-checkpoint` 加载的 RLlib checkpoint。
+- 支持 soft top-k target、hard target、`leaky_weight`、`--init-checkpoint` 从已有 RLlib checkpoint 做 BC fine-tune。
+
+兼容性验证：
+
+```powershell
+python -u scripts/train_oracle_bc.py --config configs/junqi_full.yaml --dataset runs/oracle_dataset/smoke_oracle_random.npz --epochs 1 --batch-size 8 --out-dir runs/oracle_bc_smoke_compat
+python -u scripts/eval_rllib_policy.py --config configs/junqi_full.yaml --checkpoint runs/oracle_bc_smoke_compat --games 4 --device cpu --seed 0 --action-mask --explore
+```
+
+结论：BC checkpoint 格式兼容现有 RLlib 评估/训练工具。
+
+5k oracle-vs-heuristic 数据：
+
+```powershell
+python -u scripts/generate_oracle_dataset.py --config configs/junqi_full.yaml --games 120 --opponent heuristic --top-k 8 --max-samples 5000 --seed 1 --out runs/oracle_dataset/oracle_heuristic_5k_seed1.npz
+```
+
+数据：
+
+- `samples=5000`
+- `leak_rate=0.284`
+
+实验 A：从随机初始化做 soft top-k BC。
+
+```powershell
+python -u scripts/train_oracle_bc.py --config configs/junqi_full.yaml --dataset runs/oracle_dataset/oracle_heuristic_5k_seed1.npz --epochs 5 --batch-size 128 --learning-rate 0.0001 --leaky-weight 0.2 --target-temperature 100.0 --out-dir runs/oracle_bc_heuristic_5k_seed1
+```
+
+结果：
+
+- BC top1_acc：`0.069 -> 0.251`
+- 50局 explore：vs random `0.700`，vs heuristic `0.340`
+- 接 PPO 20 iter 后候选 `checkpoint_15` 100局：vs random `0.815`，vs heuristic `0.490`
+
+实验 B：从随机初始化做 hard target、`leaky_weight=0`。
+
+结果：
+
+- BC top1_acc：`0.079 -> 0.311`
+- 50局 explore：vs random `0.470`，vs heuristic `0.090`
+
+实验 C：从当前最强 v6 checkpoint 做低学习率 soft BC fine-tune。
+
+```powershell
+python -u scripts/train_oracle_bc.py --config configs/junqi_full.yaml --dataset runs/oracle_dataset/oracle_heuristic_5k_seed1.npz --init-checkpoint runs/rllib_mask_full_rules_v6_belief2_rnad_heur_i20_seed0/checkpoint_15 --epochs 3 --batch-size 128 --learning-rate 0.00001 --leaky-weight 0.1 --target-temperature 100.0 --out-dir runs/oracle_bc_finetune_v6_5k_soft_seed3
+```
+
+结果：
+
+- 50局 explore：vs random `0.820`，vs heuristic `0.450`
+- 相比 v6 原始 100局 vs heuristic `0.770` 明显退化。
+
+结论：
+
+- 当前 naive oracle BC 会破坏已学策略，不能直接作为下一阶段主路线。
+- 问题不在 checkpoint 兼容性，而在监督信号：oracle 的 full-info 行为和 student 的 fog-info 行为分布差异太大。
+- 后续不采用 oracle 标签/辅助任务路线。更符合目标的用法是把 oracle 作为强对手加入 RL curriculum：学生仍只接收迷雾 observation 和环境胜负/奖励反馈，不模仿 oracle 动作。
+
+### 2026-06-28 Oracle 作为训练对手
+
+已新增：
+
+- `make_sb3_opponent("oracle")`：完全明棋 oracle 可作为固定训练对手。
+- `make_sb3_opponent("oracle_mix")`：加权对手池 `heuristic, heuristic, random, oracle`，即以 heuristic 为主、少量 oracle 压力。
+- `scripts/train_rllib_ppo.py --opponent oracle|oracle_mix`。
+
+设计原则：
+
+- 不向 student 提供 oracle 动作标签。
+- 不向 student 提供 full-info observation。
+- oracle 只改变 RL 对手分布，提供更强压力和更少随机错误的环境反馈。
+
+短实验：从 v6 最强 checkpoint 出发，先训练 `oracle_mix`，再做 heuristic consolidation。
+
+```powershell
+python -u scripts/train_rllib_ppo.py --config configs/junqi_full.yaml --iterations 10 --opponent oracle_mix --action-mask --fcnet-hiddens 512 512 256 --fcnet-activation relu --train-batch-size 4096 --minibatch-size 512 --num-epochs 4 --learning-rate 0.00003 --entropy-coeff 0.002 --device cpu --seed 4 --init-checkpoint runs/rllib_mask_full_rules_v6_belief2_rnad_heur_i20_seed0/checkpoint_15 --out-dir runs/rllib_mask_full_rules_v8_oraclemix_i10_seed4 --checkpoint-every 5 --eval-every 5 --eval-games 20 --eval-explore
+
+python -u scripts/train_rllib_ppo.py --config configs/junqi_full.yaml --iterations 10 --opponent heuristic --action-mask --fcnet-hiddens 512 512 256 --fcnet-activation relu --train-batch-size 4096 --minibatch-size 512 --num-epochs 4 --learning-rate 0.00003 --entropy-coeff 0.001 --device cpu --seed 4 --init-checkpoint runs/rllib_mask_full_rules_v8_oraclemix_i10_seed4/checkpoint_10 --out-dir runs/rllib_mask_full_rules_v8_oraclemix_heur_i10_seed4 --checkpoint-every 5 --eval-every 5 --eval-games 20 --eval-explore
+```
+
+100 局正式评估：
+
+- `runs/rllib_mask_full_rules_v8_oraclemix_i10_seed4/checkpoint_10`
+- vs random：score `0.850`
+- vs heuristic：score `0.750`
+
+- `runs/rllib_mask_full_rules_v8_oraclemix_heur_i10_seed4/checkpoint_10`
+- vs random：79 胜 9 负 12 和，score `0.850`
+- vs heuristic：79 胜 16 负 5 和，score `0.815`
+
+结论：
+
+- `oracle_mix` 作为 RL 对手是有效方向，显著优于直接 BC。
+- 当前 v8 刷新 vs heuristic 最优：从 v6 的 `0.770` 提升到 `0.815`。
+- 代价是 vs random 从 v6 的 `0.885` 降到 `0.850`，后续需要加入 random/heuristic/oracle 的更平衡 curriculum 或多阶段回补。
