@@ -19,7 +19,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .config import GameConfig
-from .pieces import SYMBOL, Combat, Piece, is_movable, resolve
+from .pieces import RANK, SYMBOL, Combat, Piece, is_movable, resolve
 
 # 四个正交方向：索引 0..3 -> (dr, dc)。顺序固定（上下左右），编码依赖此顺序。
 DIRECTIONS: tuple[tuple[int, int], ...] = ((-1, 0), (1, 0), (0, -1), (0, 1))
@@ -247,7 +247,10 @@ class Board:
         self.revealed = np.zeros((h, w), dtype=bool)
         self.move_counts = np.zeros((h, w), dtype=np.int16)
         self.rail_turned = np.zeros((h, w), dtype=bool)
+        self.belief_min_rank = np.zeros((h, w), dtype=np.int8)
+        self.cannot_be_mine_flag = np.zeros((h, w), dtype=bool)
         self.last_move: tuple[tuple[int, int], tuple[int, int]] | None = None
+        self.last_combat: MoveResult | None = None
 
     # ---------------------------------------------------------------- 构造
 
@@ -317,7 +320,10 @@ class Board:
         b.revealed = self.revealed.copy()
         b.move_counts = self.move_counts.copy()
         b.rail_turned = self.rail_turned.copy()
+        b.belief_min_rank = self.belief_min_rank.copy()
+        b.cannot_be_mine_flag = self.cannot_be_mine_flag.copy()
         b.last_move = self.last_move
+        b.last_combat = self.last_combat
         return b
 
     # ---------------------------------------------------------------- 查询
@@ -492,12 +498,30 @@ class Board:
         # 目标为敌子：交战。
         outcome = resolve(attacker, target, mine_kills_both=self.cfg.mine_kills_both)
         flag_captured = target == Piece.FLAG
+        self.last_combat = MoveResult(
+            from_rc=(r, c), to_rc=(nr, nc), combat=outcome,
+            attacker_piece=attacker, defender_piece=target,
+            flag_captured=flag_captured, moving_player=player,
+        )
 
         if outcome == Combat.ATK_WINS:
+            min_rank = self._attacker_min_rank_after_win(r, c, target)
+            known_engineer = target == Piece.LANDMINE and attacker == Piece.ENGINEER
+            if known_engineer:
+                min_rank = max(min_rank, RANK[Piece.ENGINEER])
             self._clear(nr, nc)
             self._move_piece(r, c, nr, nc)
+            self.belief_min_rank[nr, nc] = max(self.belief_min_rank[nr, nc], min_rank)
+            self.cannot_be_mine_flag[nr, nc] = True
+            if known_engineer:
+                self.rail_turned[nr, nc] = True
             self.revealed[nr, nc] = True        # 攻击方身份在交战中已公开
         elif outcome == Combat.DEF_WINS:
+            if target != Piece.LANDMINE:
+                self.belief_min_rank[nr, nc] = max(
+                    self.belief_min_rank[nr, nc], self._defender_min_rank_after_win(attacker)
+                )
+                self.cannot_be_mine_flag[nr, nc] = True
             self._clear(r, c)
             self.revealed[nr, nc] = True         # 防守方存活并已公开
         else:  # BOTH_DIE
@@ -521,6 +545,8 @@ class Board:
         self.revealed[nr, nc] = self.revealed[r, c]
         self.move_counts[nr, nc] = self.move_counts[r, c] + 1
         self.rail_turned[nr, nc] = self.rail_turned[r, c]
+        self.belief_min_rank[nr, nc] = self.belief_min_rank[r, c]
+        self.cannot_be_mine_flag[nr, nc] = True
         self._clear(r, c)
 
     def _clear(self, r: int, c: int) -> None:
@@ -529,6 +555,21 @@ class Board:
         self.revealed[r, c] = False
         self.move_counts[r, c] = 0
         self.rail_turned[r, c] = False
+        self.belief_min_rank[r, c] = 0
+        self.cannot_be_mine_flag[r, c] = False
+
+    def _attacker_min_rank_after_win(self, r: int, c: int, defender: Piece) -> int:
+        current = int(self.belief_min_rank[r, c])
+        defender_rank = RANK.get(defender, 0)
+        if defender_rank > 0:
+            return max(current, defender_rank + 1)
+        return current
+
+    def _defender_min_rank_after_win(self, attacker: Piece) -> int:
+        attacker_rank = RANK.get(attacker, 0)
+        if attacker_rank > 0:
+            return attacker_rank + 1
+        return 0
 
     # ---------------------------------------------------------------- 显示
 

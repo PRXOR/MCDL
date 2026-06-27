@@ -175,9 +175,16 @@ class JunqiSB3Env(GymEnvBase):  # type: ignore[misc]
         board.revealed = board.revealed[:, ::-1].copy()
         board.move_counts = board.move_counts[:, ::-1].copy()
         board.rail_turned = board.rail_turned[:, ::-1].copy()
+        board.belief_min_rank = board.belief_min_rank[:, ::-1].copy()
+        board.cannot_be_mine_flag = board.cannot_be_mine_flag[:, ::-1].copy()
         if board.last_move is not None:
             (lr, lc), (tr, tc) = board.last_move
             board.last_move = ((lr, w - 1 - lc), (tr, w - 1 - tc))
+        if board.last_combat is not None:
+            result = board.last_combat
+            (lr, lc), (tr, tc) = result.from_rc, result.to_rc
+            result.from_rc = (lr, w - 1 - lc)
+            result.to_rc = (tr, w - 1 - tc)
 
     def reset(self, *, seed: int | None = None, options: dict | None = None):
         if seed is not None:

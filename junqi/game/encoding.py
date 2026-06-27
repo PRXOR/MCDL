@@ -2,7 +2,7 @@
 
 把棋盘状态编码成 DeepNash 风格的平面堆叠 [C, H, W]，从指定玩家视角（含迷雾）。
 
-平面构成（C = 2*P + 8，其中 P = 棋子种类数）：
+平面构成（C = 2*P + 13，其中 P = 棋子种类数）：
     [0 .. P-1]      己方每种棋子的 presence
     [P]             对手"存在"（不分种类）
     [P+1 .. 2P]     对手"已揭示身份"的每种棋子 presence
@@ -13,7 +13,12 @@
     [2P+4]          己方每格移动次数（归一化）
     [2P+5]          最近一步起点 one-hot
     [2P+6]          最近一步终点 one-hot
-    [2P+7]          对手棋子中曾在铁路转弯的（确定为工兵）
+    [2P+7]          对手确定为工兵的棋子
+    [2P+8]          对手棋子的最小可能军衔（归一化）
+    [2P+9]          对手棋子确定不是地雷/军旗
+    [2P+10]         最近战斗攻击方军衔（起点局部标记）
+    [2P+11]         最近战斗防守方军衔（终点局部标记）
+    [2P+12]         最近战斗结果（终点局部标记：攻胜=1，守胜=-1，同归=0）
 """
 
 from __future__ import annotations
@@ -23,7 +28,7 @@ import numpy as np
 from .board import NUM_DIRS, Board
 from .board import DIRECTIONS
 from .config import GameConfig
-from .pieces import ALL_PIECES, Piece, is_movable
+from .pieces import ALL_PIECES, RANK, Piece, is_movable
 
 # 棋子种类数（不含 EMPTY）。
 NUM_PIECE_TYPES = len(ALL_PIECES)
@@ -32,7 +37,7 @@ _PIECE_INDEX: dict[Piece, int] = {p: i for i, p in enumerate(ALL_PIECES)}
 
 
 def num_obs_channels() -> int:
-    return 2 * NUM_PIECE_TYPES + 8
+    return 2 * NUM_PIECE_TYPES + 13
 
 
 def obs_shape(cfg: GameConfig) -> tuple[int, int, int]:
@@ -50,11 +55,15 @@ def encode_observation(
 ) -> np.ndarray:
     """把棋盘编码为 [C, H, W] float32 平面，从 viewer 视角（含迷雾）。
 
-    新增 4 个 belief 通道（2P+3 到 2P+6）：
+    belief 通道（2P+3 起）：
       [2P+3] 对手每格移动次数（归一化）—— 静止子可能是雷/弹/旗
       [2P+4] 己方每格移动次数（归一化）
       [2P+5] 最近一步的起点（空间 one-hot）
       [2P+6] 最近一步的终点（空间 one-hot）
+      [2P+7] 对手确定为工兵
+      [2P+8] 对手最小可能军衔（不包含 max_rank）
+      [2P+9] 对手确定不是地雷/军旗
+      [2P+10..12] 最近战斗双方军衔与结果
     """
     cfg = board.cfg
     h, w = cfg.height, cfg.width
@@ -108,8 +117,33 @@ def encode_observation(
         if 0 <= tr < h and 0 <= tc < w:
             planes[2 * p + 6][tr, tc] = 1.0
 
-    # belief: 对手棋子中曾在铁路转弯的（确定为工兵）
+    # belief: 对手确定为工兵的棋子（铁路转弯或拆雷等规则可推出）。
     planes[2 * p + 7][:, :] = np.where(opp_mask & board.rail_turned, 1.0, 0.0)
+
+    # belief: 对手棋子的最小可能军衔。只编码下界，不编码 max_rank。
+    max_rank = max(RANK.values())
+    planes[2 * p + 8][:, :] = np.where(
+        opp_mask, board.belief_min_rank.astype(np.float32) / float(max_rank), 0.0
+    )
+
+    # belief: 对手移动过或交战存活过，因此确定不是地雷/军旗。
+    planes[2 * p + 9][:, :] = np.where(opp_mask & board.cannot_be_mine_flag, 1.0, 0.0)
+
+    # belief: 最近一次战斗的局部信息。双方均在战斗中公开身份，
+    # 即便同归后棋子消失，也保留一回合可见的战斗线索。
+    if board.last_combat is not None and board.last_combat.combat is not None:
+        result = board.last_combat
+        (ar, ac), (dr, dc) = result.from_rc, result.to_rc
+        if 0 <= ar < h and 0 <= ac < w:
+            planes[2 * p + 10][ar, ac] = float(RANK.get(result.attacker_piece, 0)) / float(max_rank)
+        if 0 <= dr < h and 0 <= dc < w:
+            planes[2 * p + 11][dr, dc] = float(RANK.get(result.defender_piece, 0)) / float(max_rank)
+            if result.combat.name == "ATK_WINS":
+                planes[2 * p + 12][dr, dc] = 1.0
+            elif result.combat.name == "DEF_WINS":
+                planes[2 * p + 12][dr, dc] = -1.0
+            else:
+                planes[2 * p + 12][dr, dc] = 0.0
 
     return planes
 

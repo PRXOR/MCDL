@@ -6,14 +6,14 @@ from junqi.game import encoding
 from junqi.game.board import NUM_DIRS, Board
 from junqi.game.config import GameConfig
 from junqi.game.env import JunqiEnv
-from junqi.game.pieces import Piece
+from junqi.game.pieces import RANK, Piece
 
 
 def test_obs_shape_and_size():
     cfg = GameConfig()
     c, h, w = encoding.obs_shape(cfg)
     assert (h, w) == (cfg.height, cfg.width)
-    assert c == 2 * encoding.NUM_PIECE_TYPES + 8
+    assert c == 2 * encoding.NUM_PIECE_TYPES + 13
     assert encoding.obs_size(cfg) == c * h * w
 
 
@@ -111,3 +111,70 @@ def test_canonical_observation_rotates_player_one():
     cobs = encoding.canonicalize_observation(obs, cfg, player=1)
     restored = encoding.canonicalize_observation(cobs, cfg, player=1)
     np.testing.assert_array_equal(restored, obs)
+
+
+def test_moved_opponent_marked_not_mine_or_flag():
+    cfg = GameConfig()
+    board = Board(cfg)
+    board.owner[0, 0] = 1
+    board.piece[0, 0] = int(Piece.PLATOON)
+
+    action = encoding.coords_to_action(0, 0, 1, cfg)
+    board.apply_action(action, 1)
+
+    planes = encoding.encode_observation(board, viewer=0, current_player=0, move_count=1)
+    p = encoding.NUM_PIECE_TYPES
+    assert planes[2 * p + 9][1, 0] == 1.0
+
+
+def test_combat_winner_updates_min_rank_lower_bound():
+    cfg = GameConfig()
+    board = Board(cfg)
+    board.owner[0, 0] = 0
+    board.piece[0, 0] = int(Piece.BATTALION)
+    board.owner[0, 1] = 1
+    board.piece[0, 1] = int(Piece.COMPANY)
+
+    action = encoding.coords_to_action(0, 0, 3, cfg)
+    board.apply_action(action, 0)
+
+    planes = encoding.encode_observation(board, viewer=1, current_player=1, move_count=1)
+    p = encoding.NUM_PIECE_TYPES
+    expected = float(RANK[Piece.COMPANY] + 1) / float(max(RANK.values()))
+    assert np.isclose(planes[2 * p + 8][0, 1], expected)
+    assert planes[2 * p + 9][0, 1] == 1.0
+
+
+def test_engineer_that_defuses_mine_marked_known_engineer():
+    cfg = GameConfig()
+    board = Board(cfg)
+    board.owner[0, 0] = 0
+    board.piece[0, 0] = int(Piece.ENGINEER)
+    board.owner[0, 1] = 1
+    board.piece[0, 1] = int(Piece.LANDMINE)
+
+    action = encoding.coords_to_action(0, 0, 3, cfg)
+    board.apply_action(action, 0)
+
+    planes = encoding.encode_observation(board, viewer=1, current_player=1, move_count=1)
+    p = encoding.NUM_PIECE_TYPES
+    assert planes[2 * p + 7][0, 1] == 1.0
+
+
+def test_last_combat_channels_survive_both_die():
+    cfg = GameConfig()
+    board = Board(cfg)
+    board.owner[0, 0] = 0
+    board.piece[0, 0] = int(Piece.COMPANY)
+    board.owner[0, 1] = 1
+    board.piece[0, 1] = int(Piece.COMPANY)
+
+    action = encoding.coords_to_action(0, 0, 3, cfg)
+    board.apply_action(action, 0)
+
+    planes = encoding.encode_observation(board, viewer=0, current_player=1, move_count=1)
+    p = encoding.NUM_PIECE_TYPES
+    expected = float(RANK[Piece.COMPANY]) / float(max(RANK.values()))
+    assert np.isclose(planes[2 * p + 10][0, 0], expected)
+    assert np.isclose(planes[2 * p + 11][0, 1], expected)
+    assert planes[2 * p + 12][0, 1] == 0.0
