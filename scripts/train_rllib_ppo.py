@@ -105,7 +105,25 @@ def _configure_ppo(args, env_name: str, env_config: dict):
             model_config["fcnet_hiddens"] = args.fcnet_hiddens
             model_config["fcnet_activation"] = args.fcnet_activation
         custom_model_config = {}
-        if args.masked_cnn:
+        if args.masked_transformer:
+            custom_model_config = {
+                "use_transformer": True,
+                "height": env_config["height"],
+                "width": env_config["width"],
+                "hidden": args.transformer_hidden,
+                "heads": args.transformer_heads,
+                "layers": args.transformer_layers,
+                "ff_hidden": args.transformer_ff_hidden,
+                "dropout": args.transformer_dropout,
+            }
+        elif args.masked_residual_mlp:
+            custom_model_config = {
+                "use_residual_mlp": True,
+                "hidden": args.residual_hidden,
+                "blocks": args.residual_blocks,
+                "dropout": args.residual_dropout,
+            }
+        elif args.masked_cnn:
             custom_model_config = {
                 "use_cnn": True,
                 "height": env_config["height"],
@@ -119,6 +137,42 @@ def _configure_ppo(args, env_name: str, env_config: dict):
         })
         config = config.training(model=model_config)
     return config
+
+
+def _copy_overlapping_weights(target_weights: dict, source_weights: dict) -> tuple[dict, int]:
+    """Copy same-name tensor slices from source into target weights.
+
+    This is intentionally simple and useful for widening MLP layers: matching
+    rows/columns are copied, while newly added parameters keep their random
+    initialization.
+    """
+    import numpy as np
+
+    copied = 0
+    out = {}
+    for policy_id, target_state in target_weights.items():
+        source_state = source_weights.get(policy_id, {})
+        new_state = {}
+        for name, target in target_state.items():
+            new_value = np.array(target, copy=True)
+            source = source_state.get(name)
+            if source is not None:
+                source = np.asarray(source)
+                if source.shape == new_value.shape:
+                    new_value = np.array(source, copy=True)
+                    copied += 1
+                elif source.ndim == new_value.ndim and source.ndim in (1, 2):
+                    slices = tuple(slice(0, min(a, b)) for a, b in zip(new_value.shape, source.shape))
+                    new_value[slices] = source[slices]
+                    if source.ndim == 2 and source.shape[1] < new_value.shape[1]:
+                        # Preserve the source policy when widening: newly added
+                        # input features should not immediately perturb old
+                        # outputs.  Their outgoing columns can learn later.
+                        new_value[:, source.shape[1]:] = 0.0
+                    copied += 1
+            new_state[name] = new_value
+        out[policy_id] = new_state
+    return out, copied
 
 
 def main() -> None:
@@ -139,13 +193,24 @@ def main() -> None:
     parser.add_argument("--entropy-coeff", type=float, default=0.003)
     parser.add_argument("--action-mask", action="store_true", help="use RLlib action-mask observation/model")
     parser.add_argument("--masked-cnn", action="store_true", help="use CNN extractor inside the action-mask model")
+    parser.add_argument("--masked-transformer", action="store_true", help="use token Transformer inside the action-mask model")
+    parser.add_argument("--masked-residual-mlp", action="store_true", help="use residual MLP inside the action-mask model")
     parser.add_argument("--fcnet-hiddens", type=int, nargs="*", default=None)
     parser.add_argument("--fcnet-activation", default="tanh")
     parser.add_argument("--cnn-channels", type=int, default=64)
     parser.add_argument("--cnn-hidden", type=int, default=128)
+    parser.add_argument("--transformer-hidden", type=int, default=128)
+    parser.add_argument("--transformer-heads", type=int, default=4)
+    parser.add_argument("--transformer-layers", type=int, default=2)
+    parser.add_argument("--transformer-ff-hidden", type=int, default=512)
+    parser.add_argument("--transformer-dropout", type=float, default=0.0)
+    parser.add_argument("--residual-hidden", type=int, default=1024)
+    parser.add_argument("--residual-blocks", type=int, default=4)
+    parser.add_argument("--residual-dropout", type=float, default=0.0)
     parser.add_argument("--device", default="cpu", choices=["cpu", "cuda", "auto"])
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--init-checkpoint", default=None, help="load policy weights from an existing RLlib checkpoint")
+    parser.add_argument("--init-checkpoint-partial", action="store_true", help="copy overlapping same-name weights when shapes differ")
     parser.add_argument("--checkpoint-every", type=int, default=0)
     parser.add_argument("--eval-every", type=int, default=0)
     parser.add_argument("--eval-games", type=int, default=100)
@@ -207,7 +272,11 @@ def main() -> None:
             init_path = str(Path(args.init_checkpoint).resolve())
             src_algo = Algorithm.from_checkpoint(init_path)
             try:
-                opp_algo.set_weights(src_algo.get_weights())
+                if args.init_checkpoint_partial:
+                    weights, _ = _copy_overlapping_weights(opp_algo.get_weights(), src_algo.get_weights())
+                    opp_algo.set_weights(weights)
+                else:
+                    opp_algo.set_weights(src_algo.get_weights())
             finally:
                 src_algo.stop()
 
@@ -253,8 +322,13 @@ def main() -> None:
         init_path = str(Path(args.init_checkpoint).resolve())
         src_algo = Algorithm.from_checkpoint(init_path)
         try:
-            algo.set_weights(src_algo.get_weights())
-            print(f"[init] weights <- {init_path}", flush=True)
+            if args.init_checkpoint_partial:
+                weights, copied = _copy_overlapping_weights(algo.get_weights(), src_algo.get_weights())
+                algo.set_weights(weights)
+                print(f"[init-partial] overlapping tensors={copied} <- {init_path}", flush=True)
+            else:
+                algo.set_weights(src_algo.get_weights())
+                print(f"[init] weights <- {init_path}", flush=True)
         finally:
             src_algo.stop()
     print(

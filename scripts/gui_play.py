@@ -176,7 +176,7 @@ class JunqiGUI:
     PIECE_FONT = ("SimHei", 11, "bold")
     ARROW_FONT = ("SimHei", 9)
 
-    DEFAULT_CKPT = "runs/rllib_mask_full_rules_v8_oraclemix_heur_i10_seed4/checkpoint_10"
+    DEFAULT_CKPT = "runs/rllib_mask_full_rules_v9_bigmlp_partial_v2_oraclemix_i10_seed16/checkpoint_10"
 
     def __init__(self, root: tk.Tk, *, config_path: str) -> None:
         self.root = root

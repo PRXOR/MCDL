@@ -2117,3 +2117,119 @@ python -u scripts/train_rllib_ppo.py --config configs/junqi_full.yaml --iteratio
 - `scripts/eval_policy_modes.py`
 - `scripts/eval_oracle_expert.py`
 - legacy NFSP/PPO smoke 与训练评测输出
+
+### 2026-06-28 参数量与 Transformer 路线
+
+目标：从“更大参数量”和“Transformer 全局关系建模”两个方向提升模型上限，尤其是 `vs_oracle`。
+
+实现：
+
+- `JunqiActionMaskModel` 新增 `--masked-transformer` 模式。
+- Transformer 把 12×5 的 60 个棋点作为 token，输入为每格 37-channel belief v2 特征。
+- 对完整军棋 from-to 动作，使用 source token 与 target token 的双线性打分生成 3600 个 action logits。
+- `scripts/train_rllib_ppo.py` 新增 Transformer 参数：
+- `--transformer-hidden`
+- `--transformer-heads`
+- `--transformer-layers`
+- `--transformer-ff-hidden`
+- `--transformer-dropout`
+- 新增 `--init-checkpoint-partial`，允许更大 MLP 从旧 checkpoint 复制重叠权重。对 2D 权重的新增输入列置零，避免新增随机连接立即破坏旧策略。
+
+构建验证：
+
+- Transformer smoke 可训练/保存/评估。
+- 大 MLP smoke 可训练/保存/评估。
+- `pytest -q` 通过。
+
+短实验 A：大 MLP 从零训练。
+
+```powershell
+python -u scripts/train_rllib_ppo.py --config configs/junqi_full.yaml --iterations 10 --opponent heuristic --action-mask --fcnet-hiddens 1024 1024 512 256 --fcnet-activation relu ...
+```
+
+结果：学习很慢，10 轮内明显弱于 v8。结论：更大参数不能从零短训，需要 warm-start 或长训。
+
+短实验 B：Transformer 从零训练。
+
+```powershell
+python -u scripts/train_rllib_ppo.py --config configs/junqi_full.yaml --iterations 10 --opponent heuristic --action-mask --masked-transformer --transformer-hidden 128 --transformer-heads 4 --transformer-layers 2 --transformer-ff-hidden 512 ...
+```
+
+结果：10 轮内未超过 MLP。结论：Transformer 路线已可运行，但从零训练样本效率较低，后续需要更长训练或从已有策略蒸馏/迁移，但不能用 oracle 标签。
+
+短实验 C：大 MLP partial warm-start。
+
+初始化：
+
+```powershell
+python -u scripts/train_rllib_ppo.py --config configs/junqi_full.yaml --iterations 0 --opponent heuristic --action-mask --fcnet-hiddens 1024 1024 512 --fcnet-activation relu --init-checkpoint runs/rllib_mask_full_rules_v8_oraclemix_heur_i10_seed4/checkpoint_10 --init-checkpoint-partial --out-dir runs/rllib_bigmlp_partial_init_v2_seed16
+```
+
+50 局初始评估：
+
+- vs heuristic：score `0.740`
+- vs oracle：score `0.260`
+
+说明 partial init 基本保留了 v8 策略。
+
+继续 oracle_mix 训练：
+
+```powershell
+python -u scripts/train_rllib_ppo.py --config configs/junqi_full.yaml --iterations 10 --opponent oracle_mix --action-mask --fcnet-hiddens 1024 1024 512 --fcnet-activation relu --learning-rate 0.00002 --entropy-coeff 0.0015 --init-checkpoint runs/rllib_bigmlp_partial_init_v2_seed16 --out-dir runs/rllib_mask_full_rules_v9_bigmlp_partial_v2_oraclemix_i10_seed16
+```
+
+100 局正式评估：
+
+- `runs/rllib_mask_full_rules_v9_bigmlp_partial_v2_oraclemix_i10_seed16/checkpoint_10`
+- vs heuristic：75 胜 23 负 2 和，score `0.760`
+- vs oracle：37 胜 63 负 0 和，score `0.370`
+
+对比 v8（用户 seed0 评估）：
+
+- v8 vs heuristic：score `0.780`
+- v8 vs oracle：score `0.285`
+
+结论：
+
+- 大 MLP partial warm-start 明显提升 `vs_oracle`，从 `0.285` 到 `0.370`。
+- 代价是 `vs_heuristic` 从约 `0.780` 降到 `0.760`。
+- 当前如果以 heuristic/oracle 双指标平均看，v9 比 v8 更强；如果只追求 heuristic，v8 略高。
+- 后续应围绕 v9 做更平衡的 `oracle_mix -> heuristic` 微调，但本次 10 轮 heuristic consolidation 会把 oracle score 打回去，不采用。
+
+### 2026-06-28 Residual / 更深 Transformer / 更长训练评估
+
+新增实现：
+
+- `--masked-residual-mlp`：Residual MLP action-mask 模型。
+- 参数：`--residual-hidden`、`--residual-blocks`、`--residual-dropout`。
+- 更深 Transformer smoke：`--transformer-layers 4 --transformer-heads 8` 已验证可构建、训练、保存、评估。
+
+工程验证：
+
+- residual MLP smoke 通过。
+- 4-layer / 8-head Transformer smoke 通过。
+- `pytest -q` 通过。
+
+路线评估：
+
+- LSTM：暂不作为第一优先级实现。原因是当前 RLlib action-mask 模型是 feed-forward `ModelV2`，完整接入 LSTM 需要重写 recurrent state、seq lens、rollout batch 处理；在已有 `belief_min_rank`、`last_move`、`last_combat` 等显式历史摘要存在时，短期收益不如继续扩展当前大 MLP/oracle_mix curriculum 稳定。
+- Residual MLP：已实现，适合后续从零或蒸馏式长训；但不能直接复用 v9 FCNet 权重，短期不替换当前主线。
+- 更深 Transformer：多层 multi-head attention 工程可用，但从零短训样本效率仍偏低。它更适合作为长期路线，可能需要更长训练或先用非 oracle 的策略蒸馏/自博弈数据 warm-start。
+
+更长训练实验：从 v9 大 MLP 继续 `oracle_mix` 20 轮。
+
+```powershell
+python -u scripts/train_rllib_ppo.py --config configs/junqi_full.yaml --iterations 20 --opponent oracle_mix --action-mask --fcnet-hiddens 1024 1024 512 --fcnet-activation relu --learning-rate 0.000015 --entropy-coeff 0.0015 --init-checkpoint runs/rllib_mask_full_rules_v9_bigmlp_partial_v2_oraclemix_i10_seed16/checkpoint_10 --out-dir runs/rllib_mask_full_rules_v10_bigmlp_long_oraclemix_i20_seed17
+```
+
+100 局正式评估最佳候选 `checkpoint_5`：
+
+- vs heuristic：75 胜 25 负 0 和，score `0.750`
+- vs oracle：33 胜 65 负 2 和，score `0.340`
+
+结论：
+
+- v10 长训没有超过 v9。
+- 当前最佳仍是 `runs/rllib_mask_full_rules_v9_bigmlp_partial_v2_oraclemix_i10_seed16/checkpoint_10`。
+- 继续训练并非单调提升；`oracle_mix` 后期会出现对 heuristic/oracle 双指标的波动和退化。
+- 下一步更稳的方向是 checkpoint selection / league-style early stopping：短周期训练、密集保存、以 `0.5 * vs_heuristic + 0.5 * vs_oracle` 选模型，而不是单次长训到底。

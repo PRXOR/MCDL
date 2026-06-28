@@ -39,10 +39,20 @@ def make_ppo_args(args: argparse.Namespace) -> SimpleNamespace:
         num_epochs=1,
         action_mask=True,
         masked_cnn=args.masked_cnn,
+        masked_transformer=args.masked_transformer,
+        masked_residual_mlp=args.masked_residual_mlp,
         fcnet_hiddens=args.fcnet_hiddens,
         fcnet_activation=args.fcnet_activation,
         cnn_channels=args.cnn_channels,
         cnn_hidden=args.cnn_hidden,
+        transformer_hidden=args.transformer_hidden,
+        transformer_heads=args.transformer_heads,
+        transformer_layers=args.transformer_layers,
+        transformer_ff_hidden=args.transformer_ff_hidden,
+        transformer_dropout=args.transformer_dropout,
+        residual_hidden=args.residual_hidden,
+        residual_blocks=args.residual_blocks,
+        residual_dropout=args.residual_dropout,
         device=args.device,
     )
 
@@ -67,8 +77,18 @@ def main() -> None:
     parser.add_argument("--fcnet-hiddens", type=int, nargs="*", default=[512, 512, 256])
     parser.add_argument("--fcnet-activation", default="relu")
     parser.add_argument("--masked-cnn", action="store_true")
+    parser.add_argument("--masked-transformer", action="store_true")
+    parser.add_argument("--masked-residual-mlp", action="store_true")
     parser.add_argument("--cnn-channels", type=int, default=64)
     parser.add_argument("--cnn-hidden", type=int, default=128)
+    parser.add_argument("--transformer-hidden", type=int, default=128)
+    parser.add_argument("--transformer-heads", type=int, default=4)
+    parser.add_argument("--transformer-layers", type=int, default=2)
+    parser.add_argument("--transformer-ff-hidden", type=int, default=512)
+    parser.add_argument("--transformer-dropout", type=float, default=0.0)
+    parser.add_argument("--residual-hidden", type=int, default=1024)
+    parser.add_argument("--residual-blocks", type=int, default=4)
+    parser.add_argument("--residual-dropout", type=float, default=0.0)
     parser.add_argument("--device", default="cpu", choices=["cpu", "cuda", "auto"])
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out-dir", default="runs/oracle_bc")

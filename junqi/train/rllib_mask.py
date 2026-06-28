@@ -77,8 +77,64 @@ class JunqiActionMaskModel(TorchModelV2, torch.nn.Module if torch is not None el
         internal_obs_space = original_space["obs"]
         custom_cfg = model_config.get("custom_model_config", {})
         self.use_cnn = bool(custom_cfg.get("use_cnn", False))
+        self.use_transformer = bool(custom_cfg.get("use_transformer", False))
+        self.use_residual_mlp = bool(custom_cfg.get("use_residual_mlp", False))
         self._value_out = None
-        if self.use_cnn:
+        if self.use_transformer:
+            self.c = num_obs_channels()
+            self.h = int(custom_cfg["height"])
+            self.w = int(custom_cfg["width"])
+            self.n_cells = self.h * self.w
+            hidden = int(custom_cfg.get("hidden", 128))
+            heads = int(custom_cfg.get("heads", 4))
+            layers = int(custom_cfg.get("layers", 2))
+            ff_hidden = int(custom_cfg.get("ff_hidden", hidden * 4))
+            dropout = float(custom_cfg.get("dropout", 0.0))
+            self.token_in = torch.nn.Linear(self.c, hidden)
+            self.pos = torch.nn.Parameter(torch.zeros(1, self.n_cells, hidden))
+            encoder_layer = torch.nn.TransformerEncoderLayer(
+                d_model=hidden,
+                nhead=heads,
+                dim_feedforward=ff_hidden,
+                dropout=dropout,
+                activation="gelu",
+                batch_first=True,
+                norm_first=True,
+            )
+            self.encoder = torch.nn.TransformerEncoder(encoder_layer, num_layers=layers)
+            self.from_proj = torch.nn.Linear(hidden, hidden)
+            self.to_proj = torch.nn.Linear(hidden, hidden)
+            self.policy = torch.nn.Linear(hidden, num_outputs)
+            self.value = torch.nn.Sequential(
+                torch.nn.LayerNorm(hidden),
+                torch.nn.Linear(hidden, hidden),
+                torch.nn.GELU(),
+                torch.nn.Linear(hidden, 1),
+            )
+        elif self.use_residual_mlp:
+            input_dim = int(np.prod(internal_obs_space.shape))
+            hidden = int(custom_cfg.get("hidden", 1024))
+            blocks = int(custom_cfg.get("blocks", 4))
+            dropout = float(custom_cfg.get("dropout", 0.0))
+            self.input_proj = torch.nn.Sequential(
+                torch.nn.Linear(input_dim, hidden),
+                torch.nn.GELU(),
+            )
+            self.blocks = torch.nn.ModuleList([
+                torch.nn.Sequential(
+                    torch.nn.LayerNorm(hidden),
+                    torch.nn.Linear(hidden, hidden * 2),
+                    torch.nn.GELU(),
+                    torch.nn.Dropout(dropout),
+                    torch.nn.Linear(hidden * 2, hidden),
+                    torch.nn.Dropout(dropout),
+                )
+                for _ in range(blocks)
+            ])
+            self.final_norm = torch.nn.LayerNorm(hidden)
+            self.policy = torch.nn.Linear(hidden, num_outputs)
+            self.value = torch.nn.Linear(hidden, 1)
+        elif self.use_cnn:
             self.c = num_obs_channels()
             self.h = int(custom_cfg["height"])
             self.w = int(custom_cfg["width"])
@@ -106,7 +162,29 @@ class JunqiActionMaskModel(TorchModelV2, torch.nn.Module if torch is not None el
 
     def forward(self, input_dict, state, seq_lens):
         obs = input_dict["obs"]
-        if self.use_cnn:
+        if self.use_transformer:
+            planes = obs["obs"].float().view(-1, self.c, self.h, self.w)
+            x = planes.permute(0, 2, 3, 1).reshape(-1, self.n_cells, self.c)
+            x = self.token_in(x) + self.pos
+            x = self.encoder(x)
+            pooled = x.mean(dim=1)
+            self._value_out = self.value(pooled).squeeze(-1)
+            if obs["action_mask"].shape[-1] == self.n_cells * self.n_cells:
+                from_x = self.from_proj(x)
+                to_x = self.to_proj(x)
+                logits = torch.einsum("bnd,bmd->bnm", from_x, to_x) / (from_x.shape[-1] ** 0.5)
+                logits = logits.reshape(-1, self.n_cells * self.n_cells)
+            else:
+                logits = self.policy(pooled)
+        elif self.use_residual_mlp:
+            x = obs["obs"].float()
+            x = self.input_proj(x)
+            for block in self.blocks:
+                x = x + block(x)
+            x = self.final_norm(x)
+            logits = self.policy(x)
+            self._value_out = self.value(x).squeeze(-1)
+        elif self.use_cnn:
             x = obs["obs"].float().view(-1, self.c, self.h, self.w)
             x = self.trunk(x)
             logits = self.policy(x)
@@ -118,7 +196,7 @@ class JunqiActionMaskModel(TorchModelV2, torch.nn.Module if torch is not None el
         return logits + inf_mask, state
 
     def value_function(self):
-        if self.use_cnn:
+        if self.use_transformer or self.use_cnn or self.use_residual_mlp:
             return self._value_out
         return self.internal_model.value_function()
 
