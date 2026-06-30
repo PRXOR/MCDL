@@ -17,6 +17,13 @@ def test_obs_shape_and_size():
     assert encoding.obs_size(cfg) == c * h * w
 
 
+def test_belief_v3_adds_candidate_piece_planes():
+    cfg = GameConfig(belief_version=3)
+    c, h, w = encoding.obs_shape(cfg)
+    assert (h, w) == (cfg.height, cfg.width)
+    assert c == 3 * encoding.NUM_PIECE_TYPES + 10
+
+
 def test_action_index_roundtrip():
     cfg = GameConfig()
     for from_r in range(cfg.height):
@@ -131,7 +138,7 @@ def test_combat_winner_updates_min_rank_lower_bound():
     cfg = GameConfig()
     board = Board(cfg)
     board.owner[0, 0] = 0
-    board.piece[0, 0] = int(Piece.BATTALION)
+    board.piece[0, 0] = int(Piece.COMMANDER)
     board.owner[0, 1] = 1
     board.piece[0, 1] = int(Piece.COMPANY)
 
@@ -178,3 +185,129 @@ def test_last_combat_channels_survive_both_die():
     assert np.isclose(planes[2 * p + 10][0, 0], expected)
     assert np.isclose(planes[2 * p + 11][0, 1], expected)
     assert planes[2 * p + 12][0, 1] == 0.0
+
+
+def test_belief_v3_hidden_opponent_has_candidate_distribution():
+    cfg = GameConfig(belief_version=3)
+    board = Board(cfg)
+    board.owner[4, 4] = 1
+    board.piece[4, 4] = int(Piece.COMMANDER)
+
+    planes = encoding.encode_observation(board, viewer=0, current_player=0, move_count=0)
+    base = 2 * encoding.NUM_PIECE_TYPES + 7
+    probs = planes[base : base + encoding.NUM_PIECE_TYPES, 4, 4]
+    assert np.isclose(float(probs.sum()), 1.0)
+    assert probs[encoding._PIECE_INDEX[Piece.COMMANDER]] > 0.0
+
+
+def test_belief_v3_revealed_unique_piece_removed_from_hidden_candidates():
+    cfg = GameConfig(belief_version=3)
+    board = Board(cfg)
+    board.owner[0, 1] = 1
+    board.piece[0, 1] = int(Piece.COMMANDER)
+    board.revealed[0, 1] = True
+    board.owner[4, 4] = 1
+    board.piece[4, 4] = int(Piece.COMPANY)
+
+    planes = encoding.encode_observation(board, viewer=0, current_player=0, move_count=0)
+    base = 2 * encoding.NUM_PIECE_TYPES + 7
+    probs = planes[base : base + encoding.NUM_PIECE_TYPES, 4, 4]
+    assert np.isclose(float(probs.sum()), 1.0)
+    assert probs[encoding._PIECE_INDEX[Piece.COMMANDER]] == 0.0
+
+
+def test_belief_v3_unknown_dead_enemy_reweights_survivors_without_exact_leak():
+    cfg = GameConfig(belief_version=3)
+    board = Board(cfg)
+    board.owner[0, 0] = 0
+    board.piece[0, 0] = int(Piece.COMMANDER)
+    board.owner[0, 1] = 1
+    board.piece[0, 1] = int(Piece.COMPANY)
+    board.owner[4, 4] = 1
+    board.piece[4, 4] = int(Piece.COMMANDER)
+
+    action = encoding.coords_to_action(0, 0, 3, cfg)
+    board.apply_action(action, 0)
+
+    planes = encoding.encode_observation(board, viewer=0, current_player=1, move_count=1)
+    base = 2 * encoding.NUM_PIECE_TYPES + 7
+    probs = planes[base : base + encoding.NUM_PIECE_TYPES, 4, 4]
+    cmd = probs[encoding._PIECE_INDEX[Piece.COMMANDER]]
+    company = probs[encoding._PIECE_INDEX[Piece.COMPANY]]
+    flag = probs[encoding._PIECE_INDEX[Piece.FLAG]]
+    assert np.isclose(float(probs.sum()), 1.0)
+    assert cmd > company
+    assert company > 0.0
+    assert np.isclose(float(company), float(flag))
+
+
+def test_belief_v3_moved_opponent_excludes_flag_and_mine():
+    cfg = GameConfig(belief_version=3)
+    board = Board(cfg)
+    board.owner[0, 0] = 1
+    board.piece[0, 0] = int(Piece.PLATOON)
+
+    action = encoding.coords_to_action(0, 0, 1, cfg)
+    board.apply_action(action, 1)
+
+    planes = encoding.encode_observation(board, viewer=0, current_player=0, move_count=1)
+    base = 2 * encoding.NUM_PIECE_TYPES + 7
+    assert planes[base + encoding._PIECE_INDEX[Piece.FLAG], 1, 0] == 0.0
+    assert planes[base + encoding._PIECE_INDEX[Piece.LANDMINE], 1, 0] == 0.0
+    assert np.isclose(float(planes[base : base + encoding.NUM_PIECE_TYPES, 1, 0].sum()), 1.0)
+
+
+def test_belief_v3_revealed_combat_winner_uses_identity_not_candidate_planes():
+    cfg = GameConfig(belief_version=3)
+    board = Board(cfg)
+    board.owner[0, 0] = 0
+    board.piece[0, 0] = int(Piece.COMMANDER)
+    board.owner[0, 1] = 1
+    board.piece[0, 1] = int(Piece.COMPANY)
+
+    action = encoding.coords_to_action(0, 0, 3, cfg)
+    board.apply_action(action, 0)
+
+    planes = encoding.encode_observation(board, viewer=1, current_player=1, move_count=1)
+    base = 2 * encoding.NUM_PIECE_TYPES + 7
+    identity = encoding.NUM_PIECE_TYPES + 1 + encoding._PIECE_INDEX[Piece.COMMANDER]
+    assert planes[identity, 0, 1] == 1.0
+    assert planes[base : base + encoding.NUM_PIECE_TYPES, 0, 1].sum() == 0.0
+
+
+def test_belief_v3_last_combat_hides_dead_opponent_rank_from_attacker():
+    cfg = GameConfig(belief_version=3)
+    board = Board(cfg)
+    board.owner[0, 0] = 0
+    board.piece[0, 0] = int(Piece.COMMANDER)
+    board.owner[0, 1] = 1
+    board.piece[0, 1] = int(Piece.COMPANY)
+
+    action = encoding.coords_to_action(0, 0, 3, cfg)
+    board.apply_action(action, 0)
+
+    planes = encoding.encode_observation(board, viewer=0, current_player=1, move_count=1)
+    combat_base = 2 * encoding.NUM_PIECE_TYPES + 7 + encoding.NUM_PIECE_TYPES
+    own_rank = float(RANK[Piece.COMMANDER]) / float(max(RANK.values()))
+    assert np.isclose(planes[combat_base, 0, 0], own_rank)
+    assert planes[combat_base + 1, 0, 1] == 0.0
+    assert planes[combat_base + 2, 0, 1] == 1.0
+
+
+def test_belief_v3_last_combat_hides_surviving_opponent_rank_from_defender_channel():
+    cfg = GameConfig(belief_version=3)
+    board = Board(cfg)
+    board.owner[0, 0] = 0
+    board.piece[0, 0] = int(Piece.COMMANDER)
+    board.owner[0, 1] = 1
+    board.piece[0, 1] = int(Piece.COMPANY)
+
+    action = encoding.coords_to_action(0, 0, 3, cfg)
+    board.apply_action(action, 0)
+
+    planes = encoding.encode_observation(board, viewer=1, current_player=1, move_count=1)
+    combat_base = 2 * encoding.NUM_PIECE_TYPES + 7 + encoding.NUM_PIECE_TYPES
+    own_rank = float(RANK[Piece.COMPANY]) / float(max(RANK.values()))
+    assert planes[combat_base, 0, 0] == 0.0
+    assert np.isclose(planes[combat_base + 1, 0, 1], own_rank)
+    assert planes[combat_base + 2, 0, 1] == 1.0

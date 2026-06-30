@@ -49,6 +49,7 @@ class GameConfig:
     shaping_scale: float = 0.1
     step_penalty: float = 0.0
     draw_penalty: float = 0.0
+    belief_version: int = 2
 
     # ---- 派生量 ----
 
@@ -84,6 +85,8 @@ class GameConfig:
             raise ValueError("每方至少需要 1 面军旗")
         if self.board_type not in {"grid", "junqi"}:
             raise ValueError(f"未知 board_type: {self.board_type!r}")
+        if self.belief_version not in {2, 3}:
+            raise ValueError(f"unsupported belief_version: {self.belief_version!r}")
 
     def piece_list(self) -> list[Piece]:
         """展开成单个棋子的列表（用于随机布局）。顺序按 ALL_PIECES 稳定。"""
@@ -115,7 +118,7 @@ def game_config_from_dict(d: dict) -> GameConfig:
     kwargs: dict = {}
     for key in (
         "height", "width", "setup_rows", "board_type", "max_moves", "mine_kills_both",
-        "shaping", "shaping_scale", "step_penalty", "draw_penalty",
+        "shaping", "shaping_scale", "step_penalty", "draw_penalty", "belief_version",
     ):
         if key in d:
             kwargs[key] = d[key]

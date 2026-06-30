@@ -6,8 +6,8 @@
     revealed[r,c] : 该格棋子身份是否已对对手揭示（碰子后公开，随棋子移动而保留）
 
 非完全信息约定（v0 简化、对称、可由 GameConfig 调整后扩展）：
-    一次攻击会把交战双方身份对"两名玩家"公开；存活子保持 revealed=True。
-    因此每个玩家可见：己方全部 + 对手已揭示子的身份 + 对手未揭示子的"存在"。
+    交战后存活子保持 revealed=True；阵亡对手棋子的身份不作为公开信息进入观测。
+    因此每个玩家可见：己方全部 + 对手已揭示存活子的身份 + 对手未揭示子的"存在"。
 
 v1 扩展点（已在相关处标注）：铁路滑行移动、布阵阶段、地雷可被反复触发等。
 """
@@ -19,11 +19,21 @@ from dataclasses import dataclass
 import numpy as np
 
 from .config import GameConfig
-from .pieces import RANK, SYMBOL, Combat, Piece, is_movable, resolve
+from .pieces import ALL_PIECES, RANK, SYMBOL, Combat, Piece, is_movable, resolve
 
 # 四个正交方向：索引 0..3 -> (dr, dc)。顺序固定（上下左右），编码依赖此顺序。
 DIRECTIONS: tuple[tuple[int, int], ...] = ((-1, 0), (1, 0), (0, -1), (0, 1))
 NUM_DIRS = 4
+
+PIECE_BIT: dict[Piece, int] = {piece: 1 << i for i, piece in enumerate(ALL_PIECES)}
+
+
+def initial_belief_mask(cfg: GameConfig) -> int:
+    mask = 0
+    for piece, count in cfg.pieces.items():
+        if count > 0:
+            mask |= PIECE_BIT[piece]
+    return mask
 
 
 def hq_cells(cfg: GameConfig, player: int) -> set[tuple[int, int]]:
@@ -249,6 +259,8 @@ class Board:
         self.rail_turned = np.zeros((h, w), dtype=bool)
         self.belief_min_rank = np.zeros((h, w), dtype=np.int8)
         self.cannot_be_mine_flag = np.zeros((h, w), dtype=bool)
+        self.belief_possible = np.zeros((h, w), dtype=np.uint16)
+        self.opponent_dead_belief_masks: list[list[int]] = [[], []]
         self.last_move: tuple[tuple[int, int], tuple[int, int]] | None = None
         self.last_combat: MoveResult | None = None
 
@@ -277,10 +289,12 @@ class Board:
     ) -> None:
         idx = rng.permutation(len(cells))[: len(pieces)]
         order = rng.permutation(len(pieces))
+        possible = initial_belief_mask(self.cfg)
         for slot, piece_i in zip(idx.tolist(), order.tolist()):
             r, c = cells[slot]
             self.owner[r, c] = player
             self.piece[r, c] = int(pieces[piece_i])
+            self.belief_possible[r, c] = possible
 
     def _random_setup_junqi_player(self, player: int, rng: np.random.Generator) -> None:
         rows = range(0, self.cfg.setup_rows) if player == 0 else range(self.cfg.height - self.cfg.setup_rows, self.cfg.height)
@@ -290,9 +304,11 @@ class Board:
         flag_count = self.cfg.pieces.get(Piece.FLAG, 0)
         if flag_count != 1:
             raise ValueError("junqi board_type requires exactly one FLAG per player")
+        possible = initial_belief_mask(self.cfg)
         flag_cell = hqs[int(rng.integers(0, len(hqs)))]
         self.owner[flag_cell] = player
         self.piece[flag_cell] = int(Piece.FLAG)
+        self.belief_possible[flag_cell] = possible
 
         remaining: list[Piece] = []
         for piece in self.cfg.piece_list():
@@ -311,6 +327,7 @@ class Board:
             available.remove(chosen)
             self.owner[chosen] = player
             self.piece[chosen] = int(piece)
+            self.belief_possible[chosen] = possible
 
     def clone(self) -> "Board":
         """深拷贝（agents 模拟 / 评估时用）。"""
@@ -322,6 +339,8 @@ class Board:
         b.rail_turned = self.rail_turned.copy()
         b.belief_min_rank = self.belief_min_rank.copy()
         b.cannot_be_mine_flag = self.cannot_be_mine_flag.copy()
+        b.belief_possible = self.belief_possible.copy()
+        b.opponent_dead_belief_masks = [list(masks) for masks in self.opponent_dead_belief_masks]
         b.last_move = self.last_move
         b.last_combat = self.last_combat
         return b
@@ -503,8 +522,14 @@ class Board:
             attacker_piece=attacker, defender_piece=target,
             flag_captured=flag_captured, moving_player=player,
         )
+        attacker_mask = self._combatant_mask(r, c)
+        defender_mask = self._combatant_mask(nr, nc)
 
         if outcome == Combat.ATK_WINS:
+            self._record_opponent_dead_belief(
+                player,
+                self._constrain_defender_mask(defender_mask, attacker, outcome),
+            )
             min_rank = self._attacker_min_rank_after_win(r, c, target)
             known_engineer = target == Piece.LANDMINE and attacker == Piece.ENGINEER
             if known_engineer:
@@ -512,19 +537,40 @@ class Board:
             self._clear(nr, nc)
             self._move_piece(r, c, nr, nc)
             self.belief_min_rank[nr, nc] = max(self.belief_min_rank[nr, nc], min_rank)
+            self._ensure_possible(nr, nc)
+            self.belief_possible[nr, nc] = self._constrain_min_rank(self.belief_possible[nr, nc], min_rank)
             self.cannot_be_mine_flag[nr, nc] = True
+            self._exclude_stationary_pieces(nr, nc)
             if known_engineer:
                 self.rail_turned[nr, nc] = True
+                self.belief_possible[nr, nc] = PIECE_BIT[Piece.ENGINEER]
             self.revealed[nr, nc] = True        # 攻击方身份在交战中已公开
         elif outcome == Combat.DEF_WINS:
             if target != Piece.LANDMINE:
                 self.belief_min_rank[nr, nc] = max(
                     self.belief_min_rank[nr, nc], self._defender_min_rank_after_win(attacker)
                 )
+                self._ensure_possible(nr, nc)
+                self.belief_possible[nr, nc] = self._constrain_min_rank(
+                    self.belief_possible[nr, nc], self._defender_min_rank_after_win(attacker)
+                )
                 self.cannot_be_mine_flag[nr, nc] = True
+                self._exclude_stationary_pieces(nr, nc)
+            self._record_opponent_dead_belief(
+                1 - player,
+                self._constrain_attacker_mask(attacker_mask, target, outcome),
+            )
             self._clear(r, c)
             self.revealed[nr, nc] = True         # 防守方存活并已公开
         else:  # BOTH_DIE
+            self._record_opponent_dead_belief(
+                player,
+                self._constrain_defender_mask(defender_mask, attacker, outcome),
+            )
+            self._record_opponent_dead_belief(
+                1 - player,
+                self._constrain_attacker_mask(attacker_mask, target, outcome),
+            )
             self._clear(r, c)
             self._clear(nr, nc)
 
@@ -539,6 +585,32 @@ class Board:
 
     # ---------------------------------------------------------------- 内部
 
+    def _combatant_mask(self, r: int, c: int) -> int:
+        piece = self.piece_at(r, c)
+        if piece == Piece.EMPTY:
+            return 0
+        if self.revealed[r, c]:
+            return PIECE_BIT[piece]
+        return int(self.belief_possible[r, c]) or initial_belief_mask(self.cfg)
+
+    def _record_opponent_dead_belief(self, viewer: int, mask: int) -> None:
+        if 0 <= viewer <= 1 and mask:
+            self.opponent_dead_belief_masks[viewer].append(int(mask))
+
+    def _constrain_defender_mask(self, mask: int, attacker: Piece, outcome: Combat) -> int:
+        constrained = 0
+        for piece in ALL_PIECES:
+            if mask & PIECE_BIT[piece] and resolve(attacker, piece, mine_kills_both=self.cfg.mine_kills_both) == outcome:
+                constrained |= PIECE_BIT[piece]
+        return constrained or int(mask)
+
+    def _constrain_attacker_mask(self, mask: int, defender: Piece, outcome: Combat) -> int:
+        constrained = 0
+        for piece in ALL_PIECES:
+            if mask & PIECE_BIT[piece] and resolve(piece, defender, mine_kills_both=self.cfg.mine_kills_both) == outcome:
+                constrained |= PIECE_BIT[piece]
+        return constrained or int(mask)
+
     def _move_piece(self, r: int, c: int, nr: int, nc: int) -> None:
         self.owner[nr, nc] = self.owner[r, c]
         self.piece[nr, nc] = self.piece[r, c]
@@ -547,6 +619,8 @@ class Board:
         self.rail_turned[nr, nc] = self.rail_turned[r, c]
         self.belief_min_rank[nr, nc] = self.belief_min_rank[r, c]
         self.cannot_be_mine_flag[nr, nc] = True
+        self.belief_possible[nr, nc] = self.belief_possible[r, c] or initial_belief_mask(self.cfg)
+        self._exclude_stationary_pieces(nr, nc)
         self._clear(r, c)
 
     def _clear(self, r: int, c: int) -> None:
@@ -557,6 +631,7 @@ class Board:
         self.rail_turned[r, c] = False
         self.belief_min_rank[r, c] = 0
         self.cannot_be_mine_flag[r, c] = False
+        self.belief_possible[r, c] = 0
 
     def _attacker_min_rank_after_win(self, r: int, c: int, defender: Piece) -> int:
         current = int(self.belief_min_rank[r, c])
@@ -570,6 +645,24 @@ class Board:
         if attacker_rank > 0:
             return attacker_rank + 1
         return 0
+
+    def _exclude_stationary_pieces(self, r: int, c: int) -> None:
+        self.belief_possible[r, c] &= np.uint16(~(PIECE_BIT[Piece.FLAG] | PIECE_BIT[Piece.LANDMINE]) & 0xFFFF)
+
+    def _ensure_possible(self, r: int, c: int) -> None:
+        if not self.belief_possible[r, c]:
+            self.belief_possible[r, c] = initial_belief_mask(self.cfg)
+
+    def _constrain_min_rank(self, mask: int, min_rank: int) -> int:
+        if min_rank <= 0:
+            return int(mask)
+        out = 0
+        for piece in ALL_PIECES:
+            rank = RANK.get(piece, 0)
+            if rank >= min_rank:
+                out |= PIECE_BIT[piece]
+        constrained = int(mask) & out
+        return constrained if constrained else int(mask)
 
     # ---------------------------------------------------------------- 显示
 

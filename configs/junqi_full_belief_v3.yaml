@@ -1,0 +1,36 @@
+# Standard two-player Luzhanqi / Junqi board with count-aware belief-v3 planes.
+# Keep this separate from junqi_full.yaml so old v2 checkpoints remain comparable.
+
+game:
+  name: junqi_full_belief_v3
+  board_type: junqi
+  height: 12
+  width: 5
+  setup_rows: 6
+  max_moves: 400
+  mine_kills_both: true
+  belief_version: 3
+
+  shaping: true
+  shaping_scale: 0.06
+  step_penalty: 0.001
+  draw_penalty: -0.2
+
+  pieces:
+    FLAG: 1
+    LANDMINE: 3
+    BOMB: 2
+    ENGINEER: 3
+    PLATOON: 3
+    COMPANY: 3
+    BATTALION: 2
+    REGIMENT: 2
+    BRIGADE: 2
+    DIVISION: 2
+    CORPS: 1
+    COMMANDER: 1
+
+network:
+  type: cnn
+  hidden_sizes: [256]
+  channels: 64

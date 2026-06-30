@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..game.encoding import num_obs_channels
 from .sb3_env import JunqiSB3Env
 
 try:  # optional RLlib dependency
@@ -14,7 +13,6 @@ try:  # optional RLlib dependency
     from ray.rllib.models import ModelCatalog
     from ray.rllib.models.torch.fcnet import FullyConnectedNetwork
     from ray.rllib.models.torch.torch_modelv2 import TorchModelV2
-    from ray.rllib.utils.torch_utils import FLOAT_MIN
 except ImportError:  # pragma: no cover
     gym = None
     spaces = None
@@ -22,7 +20,19 @@ except ImportError:  # pragma: no cover
     ModelCatalog = None
     FullyConnectedNetwork = None
     TorchModelV2 = object
-    FLOAT_MIN = -3.4e38
+
+ACTION_MASK_LOGIT_MIN = -1.0e9
+
+
+def _infer_plane_channels(obs_shape, height: int, width: int) -> int:
+    shape = tuple(int(v) for v in obs_shape)
+    if len(shape) == 3:
+        return shape[0]
+    flat = int(np.prod(shape))
+    cells = int(height) * int(width)
+    if cells <= 0 or flat % cells != 0:
+        raise ValueError(f"cannot infer plane channels from obs_shape={shape}, board={height}x{width}")
+    return flat // cells
 
 
 class JunqiRLlibMaskedEnv(JunqiSB3Env):
@@ -70,7 +80,7 @@ class JunqiRLlibMaskedEnv(JunqiSB3Env):
 
 
 class JunqiActionMaskModel(TorchModelV2, torch.nn.Module if torch is not None else object):  # type: ignore[misc]
-    def __init__(self, obs_space, action_space, num_outputs, model_config, name) -> None:
+    def __init__(self, obs_space, action_space, num_outputs, model_config, name, **kwargs) -> None:
         TorchModelV2.__init__(self, obs_space, action_space, num_outputs, model_config, name)
         torch.nn.Module.__init__(self)
         original_space = getattr(obs_space, "original_space", obs_space)
@@ -81,9 +91,9 @@ class JunqiActionMaskModel(TorchModelV2, torch.nn.Module if torch is not None el
         self.use_residual_mlp = bool(custom_cfg.get("use_residual_mlp", False))
         self._value_out = None
         if self.use_transformer:
-            self.c = num_obs_channels()
             self.h = int(custom_cfg["height"])
             self.w = int(custom_cfg["width"])
+            self.c = _infer_plane_channels(internal_obs_space.shape, self.h, self.w)
             self.n_cells = self.h * self.w
             hidden = int(custom_cfg.get("hidden", 128))
             heads = int(custom_cfg.get("heads", 4))
@@ -135,9 +145,9 @@ class JunqiActionMaskModel(TorchModelV2, torch.nn.Module if torch is not None el
             self.policy = torch.nn.Linear(hidden, num_outputs)
             self.value = torch.nn.Linear(hidden, 1)
         elif self.use_cnn:
-            self.c = num_obs_channels()
             self.h = int(custom_cfg["height"])
             self.w = int(custom_cfg["width"])
+            self.c = _infer_plane_channels(internal_obs_space.shape, self.h, self.w)
             channels = int(custom_cfg.get("channels", 64))
             hidden = int(custom_cfg.get("hidden", 128))
             self.trunk = torch.nn.Sequential(
@@ -192,7 +202,11 @@ class JunqiActionMaskModel(TorchModelV2, torch.nn.Module if torch is not None el
         else:
             logits, _ = self.internal_model({"obs": obs["obs"]}, state, seq_lens)
         action_mask = obs["action_mask"]
-        inf_mask = torch.clamp(torch.log(action_mask), min=FLOAT_MIN)
+        inf_mask = torch.where(
+            action_mask > 0.0,
+            torch.zeros_like(action_mask),
+            torch.full_like(action_mask, ACTION_MASK_LOGIT_MIN),
+        )
         return logits + inf_mask, state
 
     def value_function(self):

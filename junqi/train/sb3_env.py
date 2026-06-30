@@ -7,6 +7,7 @@ import numpy as np
 from ..agents.base import Agent
 from ..agents.heuristic_agent import HeuristicAgent
 from ..agents.oracle_expert import OracleExpertAgent
+from ..agents.oracle_search import OracleSearchAgent
 from ..agents.random_agent import RandomAgent
 from ..game.config import GameConfig
 from ..game.env import JunqiEnv
@@ -29,6 +30,8 @@ def make_fixed_opponent(name: str, *, seed: int) -> Agent:
         return HeuristicAgent(seed=seed)
     if name == "oracle":
         return OracleExpertAgent(seed=seed)
+    if name == "oracle_search":
+        return OracleSearchAgent(seed=seed)
     raise ValueError(f"unknown SB3 opponent: {name}")
 
 
@@ -225,6 +228,7 @@ class JunqiSB3Env(GymEnvBase):  # type: ignore[misc]
         board.rail_turned = board.rail_turned[:, ::-1].copy()
         board.belief_min_rank = board.belief_min_rank[:, ::-1].copy()
         board.cannot_be_mine_flag = board.cannot_be_mine_flag[:, ::-1].copy()
+        board.belief_possible = board.belief_possible[:, ::-1].copy()
         if board.last_move is not None:
             (lr, lc), (tr, tc) = board.last_move
             board.last_move = ((lr, w - 1 - lc), (tr, w - 1 - tc))

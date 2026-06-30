@@ -2,6 +2,18 @@
 
 Date: 2026-06-30
 
+## Current V3 Default
+
+This document contains historical v2 population work. The current active/default model is now:
+
+```text
+config: configs/junqi_full_belief_v3.yaml
+checkpoint: runs/retrain_v19_belief_v3_bigmlp_partial_oraclemix_seed200/best_checkpoint
+mode: RLlib Masked Explore
+```
+
+Use `docs/model_registry.md` as the promotion source of truth going forward.
+
 ## Decision
 
 The next main line is fixed checkpoint population training plus cross-play evaluation.
@@ -201,3 +213,34 @@ Conclusion:
 - The next productive direction is not more short PPO response from bigMLP. It is either:
   - use league/cross-play as the evaluation gate while trying a Transformer population response, or
   - distill a teacher pool (`v9_bigmlp`, `transformer_self`, `league_v16_bigmlp`) into one policy before any further RL.
+
+## V3 Update
+
+After implementing `belief_version: 3`, the old v2/v3 checkpoints should not be mixed in the
+same cross-play evaluator because their observation contracts differ. Compare them through
+anchor evaluations, and keep cross-play within a single observation version.
+
+Current v3 main candidate:
+
+```text
+runs/retrain_v19_belief_v3_bigmlp_partial_oraclemix_seed200/best_checkpoint
+```
+
+Current v3 population member:
+
+```text
+runs/retrain_v19_belief_v3_transformer_self_seed201/best_checkpoint
+```
+
+Rejected/archived v3 response:
+
+```text
+runs/league_v20_belief_v3_bigmlp_response_seed220/best_checkpoint
+```
+
+Reason:
+
+- `v19_bigmlp_v3` beats old `v15_bigmlp` under same 100-game primary anchor protocol.
+- `v19_transformer_v3` is lower on anchors but has the best v3 peer cross-play mean, so it is
+  useful as a population member.
+- `v20_bigmlp_response` is below `v19_bigmlp_v3` on anchors and does not improve v3 cross-play.

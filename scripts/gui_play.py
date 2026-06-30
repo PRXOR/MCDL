@@ -176,7 +176,8 @@ class JunqiGUI:
     PIECE_FONT = ("SimHei", 11, "bold")
     ARROW_FONT = ("SimHei", 9)
 
-    DEFAULT_CKPT = "runs/rllib_mask_full_rules_v9_bigmlp_partial_v2_oraclemix_i10_seed16/checkpoint_10"
+    DEFAULT_CONFIG = "configs/junqi_full_belief_v3.yaml"
+    DEFAULT_CKPT = "runs/retrain_v19_belief_v3_bigmlp_partial_oraclemix_seed200/best_checkpoint"
 
     def __init__(self, root: tk.Tk, *, config_path: str) -> None:
         self.root = root
@@ -539,7 +540,7 @@ class JunqiGUI:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Junqi GUI play/watch tool")
-    parser.add_argument("--config", default="configs/junqi_full.yaml")
+    parser.add_argument("--config", default=JunqiGUI.DEFAULT_CONFIG)
     args = parser.parse_args()
     root = tk.Tk()
     JunqiGUI(root, config_path=args.config)

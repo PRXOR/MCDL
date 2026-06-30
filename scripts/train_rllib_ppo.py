@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import pickle
 import sys
 from pathlib import Path
 
@@ -175,11 +176,34 @@ def _copy_overlapping_weights(target_weights: dict, source_weights: dict) -> tup
     return out, copied
 
 
+def _load_policy_weights_from_checkpoint(path: str | Path, policy_id: str = "default_policy") -> dict:
+    """Load raw RLlib policy weights without restoring an Algorithm.
+
+    This is needed for partial warm-starts where observation shapes differ.
+    ``Algorithm.from_checkpoint`` builds the source model first and can fail on
+    shape mismatches before we get a chance to copy overlapping tensors.
+    """
+    checkpoint = Path(path)
+    candidates = [
+        checkpoint / "policies" / policy_id / "policy_state.pkl",
+        checkpoint / "policy_state.pkl",
+    ]
+    for state_path in candidates:
+        if state_path.exists():
+            with open(state_path, "rb") as f:
+                state = pickle.load(f)
+            weights = state.get("weights")
+            if not isinstance(weights, dict):
+                raise ValueError(f"checkpoint policy state has no weights dict: {state_path}")
+            return {policy_id: weights}
+    raise FileNotFoundError(f"could not find policy_state.pkl under {checkpoint}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train RLlib PPO Junqi baseline")
     parser.add_argument("--config", default="configs/ladder7.yaml")
     parser.add_argument("--iterations", type=int, default=20)
-    parser.add_argument("--opponent", choices=["heuristic", "random", "mixed", "oracle", "oracle_mix"], default="heuristic")
+    parser.add_argument("--opponent", choices=["heuristic", "random", "mixed", "oracle", "oracle_search", "oracle_mix"], default="heuristic")
     parser.add_argument("--selfplay", action="store_true", help="train against a frozen copy of the policy (self-play)")
     parser.add_argument("--selfplay-update-every", type=int, default=5, help="sync opponent weights every N iterations")
     parser.add_argument("--psro", action="store_true", help="PSRO opponent pool: heuristic + random + frozen policy snapshots")
@@ -321,15 +345,16 @@ def main() -> None:
         opp_algo = build_fn() if build_fn is not None else config.build()
         if args.init_checkpoint:
             init_path = str(Path(args.init_checkpoint).resolve())
-            src_algo = Algorithm.from_checkpoint(init_path)
-            try:
-                if args.init_checkpoint_partial:
-                    weights, _ = _copy_overlapping_weights(opp_algo.get_weights(), src_algo.get_weights())
-                    opp_algo.set_weights(weights)
-                else:
+            if args.init_checkpoint_partial:
+                source_weights = _load_policy_weights_from_checkpoint(init_path)
+                weights, _ = _copy_overlapping_weights(opp_algo.get_weights(), source_weights)
+                opp_algo.set_weights(weights)
+            else:
+                src_algo = Algorithm.from_checkpoint(init_path)
+                try:
                     opp_algo.set_weights(src_algo.get_weights())
-            finally:
-                src_algo.stop()
+                finally:
+                    src_algo.stop()
 
         opp_adapter = RLlibAgentAdapter(
             opp_algo, explore=True, action_mask=args.action_mask,
@@ -371,17 +396,18 @@ def main() -> None:
     algo: Algorithm = build_algo() if build_algo is not None else config.build()
     if args.init_checkpoint:
         init_path = str(Path(args.init_checkpoint).resolve())
-        src_algo = Algorithm.from_checkpoint(init_path)
-        try:
-            if args.init_checkpoint_partial:
-                weights, copied = _copy_overlapping_weights(algo.get_weights(), src_algo.get_weights())
-                algo.set_weights(weights)
-                print(f"[init-partial] overlapping tensors={copied} <- {init_path}", flush=True)
-            else:
+        if args.init_checkpoint_partial:
+            source_weights = _load_policy_weights_from_checkpoint(init_path)
+            weights, copied = _copy_overlapping_weights(algo.get_weights(), source_weights)
+            algo.set_weights(weights)
+            print(f"[init-partial] overlapping tensors={copied} <- {init_path}", flush=True)
+        else:
+            src_algo = Algorithm.from_checkpoint(init_path)
+            try:
                 algo.set_weights(src_algo.get_weights())
                 print(f"[init] weights <- {init_path}", flush=True)
-        finally:
-            src_algo.stop()
+            finally:
+                src_algo.stop()
     print(
         f"[config] iterations={args.iterations}"
         f" opponent={'league' if use_league else 'psro' if args.psro else 'selfplay' if args.selfplay else args.opponent}"
