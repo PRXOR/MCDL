@@ -2233,3 +2233,378 @@ python -u scripts/train_rllib_ppo.py --config configs/junqi_full.yaml --iteratio
 - 当前最佳仍是 `runs/rllib_mask_full_rules_v9_bigmlp_partial_v2_oraclemix_i10_seed16/checkpoint_10`。
 - 继续训练并非单调提升；`oracle_mix` 后期会出现对 heuristic/oracle 双指标的波动和退化。
 - 下一步更稳的方向是 checkpoint selection / league-style early stopping：短周期训练、密集保存、以 `0.5 * vs_heuristic + 0.5 * vs_oracle` 选模型，而不是单次长训到底。
+
+### 2026-06-28 大参数多头 Transformer 训练尝试
+
+实验配置：
+
+```powershell
+python -u scripts/train_rllib_ppo.py --config configs/junqi_full.yaml --iterations 20 --opponent heuristic --action-mask --masked-transformer --transformer-hidden 192 --transformer-heads 8 --transformer-layers 4 --transformer-ff-hidden 768 --transformer-dropout 0.0 --train-batch-size 4096 --minibatch-size 512 --num-epochs 4 --learning-rate 0.00005 --entropy-coeff 0.003 --device cpu --seed 30 --out-dir runs/rllib_mask_full_rules_v11_transformer_h192_l4_h8_heur_i20_seed30
+```
+
+由于 CPU 上耗时很高，首次运行在第 14 轮附近超时，但已保存 `checkpoint_10`。随后从 `checkpoint_10` 继续 10 轮：
+
+```powershell
+python -u scripts/train_rllib_ppo.py --config configs/junqi_full.yaml --iterations 10 --opponent heuristic --action-mask --masked-transformer --transformer-hidden 192 --transformer-heads 8 --transformer-layers 4 --transformer-ff-hidden 768 --train-batch-size 4096 --minibatch-size 512 --num-epochs 4 --learning-rate 0.00005 --entropy-coeff 0.003 --device cpu --seed 30 --init-checkpoint runs/rllib_mask_full_rules_v11_transformer_h192_l4_h8_heur_i20_seed30/checkpoint_10 --out-dir runs/rllib_mask_full_rules_v11_transformer_h192_l4_h8_heur_cont_i10_seed30
+```
+
+最终候选：
+
+- `runs/rllib_mask_full_rules_v11_transformer_h192_l4_h8_heur_cont_i10_seed30/checkpoint_10`
+
+50 局评估：
+
+- vs heuristic：5 胜 32 负 13 和，score `0.230`
+- vs oracle：0 胜 50 负 0 和，score `0.000`
+
+结论：
+
+- 大参数 multi-head Transformer 工程上可运行，但从零 PPO 训练样本效率很差。
+- 当前 CPU 条件下，它远不如 v9 大 MLP partial warm-start。
+- 这条路线若继续，需要先解决 warm-start 问题，例如用非 oracle 标签的 v9 policy distillation / self-play trajectory distillation 初始化 Transformer，再接 RL；不建议继续从零 PPO 长训。
+
+### 2026-06-28 v9 Policy Distillation 初始化 Transformer
+
+为避免 oracle 标签泄露，改用当前最佳 v9 迷雾策略作为 teacher，生成正常 fog-of-war observation 下的动作数据：
+
+```powershell
+python -u scripts/generate_policy_dataset.py --config configs/junqi_full.yaml --checkpoint runs/rllib_mask_full_rules_v9_bigmlp_partial_v2_oraclemix_i10_seed16/checkpoint_10 --games 120 --opponent oracle_mix --max-samples 5000 --seed 40 --explore --out runs/policy_dataset/v9_oraclemix_5k_seed40.npz
+```
+
+数据：
+
+- `samples=5000`
+- teacher 是 v9 MLP，输入/输出均为正常迷雾策略，不使用 oracle 标签。
+
+Transformer distillation：
+
+```powershell
+python -u scripts/train_oracle_bc.py --config configs/junqi_full.yaml --dataset runs/policy_dataset/v9_oraclemix_5k_seed40.npz --epochs 8 --batch-size 128 --learning-rate 0.0001 --hard-target --masked-transformer --transformer-hidden 192 --transformer-heads 8 --transformer-layers 4 --transformer-ff-hidden 768 --device cpu --seed 41 --out-dir runs/transformer_distill_v9_5k_h192_l4_h8_seed41
+```
+
+BC 结果：
+
+- top1_acc：`0.193 -> 0.399`
+
+50 局 warm-start 评估：
+
+- vs heuristic：score `0.500`
+- vs oracle：score `0.260`
+
+这显著好于同架构从零 PPO 的 `vs heuristic 0.230 / vs oracle 0.000`。
+
+随后接 `oracle_mix` RL fine-tune：
+
+```powershell
+python -u scripts/train_rllib_ppo.py --config configs/junqi_full.yaml --iterations 10 --opponent oracle_mix --action-mask --masked-transformer --transformer-hidden 192 --transformer-heads 8 --transformer-layers 4 --transformer-ff-hidden 768 --learning-rate 0.00002 --entropy-coeff 0.0015 --init-checkpoint runs/transformer_distill_v9_5k_h192_l4_h8_seed41 --out-dir runs/rllib_mask_full_rules_v12_transformer_distill_oraclemix_i10_seed42
+```
+
+最佳候选 `checkpoint_5` 100 局：
+
+- vs heuristic：52 胜 39 负 9 和，score `0.565`
+- vs oracle：17 胜 83 负 0 和，score `0.170`
+
+结论：
+
+- v9 policy distillation 能有效 warm-start Transformer，证明路线方向成立。
+- 但 5k 数据和 CPU 短训仍不足以超过 v9 MLP；RL fine-tune 后还会退化。
+- 若继续 Transformer，应扩大 policy-distillation 数据量（例如 50k-200k）、混合 deterministic/explore teacher、并先把 imitation score 推高，再接非常低学习率 RL；当前最佳仍保持 v9 MLP。
+
+### 2026-06-28 Transformer 20k 混合策略蒸馏
+
+继续扩大非 oracle 标签的 policy distillation 数据，混合 v9 explore 和 deterministic teacher：
+
+```powershell
+python -u scripts/generate_policy_dataset.py --config configs/junqi_full.yaml --checkpoint runs/rllib_mask_full_rules_v9_bigmlp_partial_v2_oraclemix_i10_seed16/checkpoint_10 --games 240 --opponent oracle_mix --max-samples 10000 --seed 50 --explore --out runs/policy_dataset/v9_oraclemix_explore_10k_seed50.npz
+
+python -u scripts/generate_policy_dataset.py --config configs/junqi_full.yaml --checkpoint runs/rllib_mask_full_rules_v9_bigmlp_partial_v2_oraclemix_i10_seed16/checkpoint_10 --games 240 --opponent oracle_mix --max-samples 10000 --seed 51 --out runs/policy_dataset/v9_oraclemix_deterministic_10k_seed51.npz
+```
+
+训练：
+
+```powershell
+python -u scripts/train_oracle_bc.py --config configs/junqi_full.yaml --dataset runs/policy_dataset/v9_oraclemix_explore_10k_seed50.npz runs/policy_dataset/v9_oraclemix_deterministic_10k_seed51.npz --epochs 12 --batch-size 128 --learning-rate 0.0001 --hard-target --masked-transformer --transformer-hidden 192 --transformer-heads 8 --transformer-layers 4 --transformer-ff-hidden 768 --device cpu --seed 52 --out-dir runs/transformer_distill_v9_mix20k_h192_l4_h8_seed52
+```
+
+结果：
+
+- top1_acc：`0.396 -> 0.677`
+- 100 局评估：
+- vs heuristic：72 胜 22 负 6 和，score `0.750`
+- vs oracle：33 胜 66 负 1 和，score `0.335`
+
+与 5k distillation 相比明显提升，说明 Transformer 路线确实受益于更多非 oracle 策略数据。
+
+随后尝试极低学习率 `oracle_mix` RL fine-tune：
+
+```powershell
+python -u scripts/train_rllib_ppo.py --config configs/junqi_full.yaml --iterations 5 --opponent oracle_mix --action-mask --masked-transformer --transformer-hidden 192 --transformer-heads 8 --transformer-layers 4 --transformer-ff-hidden 768 --learning-rate 0.000005 --entropy-coeff 0.001 --num-epochs 2 --init-checkpoint runs/transformer_distill_v9_mix20k_h192_l4_h8_seed52 --out-dir runs/rllib_mask_full_rules_v13_transformer_distill20k_oraclemix_i5_seed53
+```
+
+20 局评估退化：
+
+- vs heuristic：score `0.625`
+- vs oracle：score `0.200`
+
+结论：
+
+- 当前 Transformer 最好 checkpoint 是纯 distillation：`runs/transformer_distill_v9_mix20k_h192_l4_h8_seed52`。
+- RL fine-tune 仍会破坏 Transformer imitation，不采用。
+- Transformer 还没超过 v9 MLP，但已经接近；继续方向应扩大数据到 50k/100k，并先验证 imitation checkpoint，而不是急着 RL fine-tune。
+
+### 2026-06-28 50k / Soft-logit Transformer 蒸馏
+
+继续扩大 hard-label policy distillation 到 50k：
+
+- 10k explore + 10k deterministic（旧）
+- 15k explore + 15k deterministic（新增）
+
+训练命令：
+
+```powershell
+python -u scripts/train_oracle_bc.py --config configs/junqi_full.yaml --dataset runs/policy_dataset/v9_oraclemix_explore_10k_seed50.npz runs/policy_dataset/v9_oraclemix_deterministic_10k_seed51.npz runs/policy_dataset/v9_oraclemix_explore_15k_seed60.npz runs/policy_dataset/v9_oraclemix_deterministic_15k_seed61.npz --epochs 10 --batch-size 256 --learning-rate 0.00008 --hard-target --masked-transformer --transformer-hidden 192 --transformer-heads 8 --transformer-layers 4 --transformer-ff-hidden 768 --device cpu --seed 62 --out-dir runs/transformer_distill_v9_mix50k_h192_l4_h8_seed62 --checkpoint-every 5
+```
+
+结果：
+
+- top1_acc：`0.426 -> 0.706`
+- final 100 局：vs heuristic `0.675`，vs oracle `0.235`
+- checkpoint_5 100 局：vs heuristic `0.615`，vs oracle `0.235`
+
+虽然 imitation top1 更高，但棋力低于 20k hard-label checkpoint：
+
+- `runs/transformer_distill_v9_mix20k_h192_l4_h8_seed52`
+- vs heuristic `0.750`
+- vs oracle `0.335`
+
+说明更大数据 + 更高训练精度并不单调改善棋力，可能过拟合了 teacher 轨迹分布或降低了有用随机性。
+
+随后实现 soft-logit policy dataset：`generate_policy_dataset.py --top-k` 会保存 teacher 在合法动作上的 top-k logits，用于 soft distillation。
+
+20k soft-logit 数据：
+
+```powershell
+python -u scripts/generate_policy_dataset.py --config configs/junqi_full.yaml --checkpoint runs/rllib_mask_full_rules_v9_bigmlp_partial_v2_oraclemix_i10_seed16/checkpoint_10 --games 240 --opponent oracle_mix --max-samples 10000 --seed 70 --explore --top-k 16 --out runs/policy_dataset/v9_oraclemix_explore_soft10k_seed70.npz
+
+python -u scripts/generate_policy_dataset.py --config configs/junqi_full.yaml --checkpoint runs/rllib_mask_full_rules_v9_bigmlp_partial_v2_oraclemix_i10_seed16/checkpoint_10 --games 240 --opponent oracle_mix --max-samples 10000 --seed 71 --top-k 16 --out runs/policy_dataset/v9_oraclemix_deterministic_soft10k_seed71.npz
+```
+
+Soft distillation：
+
+```powershell
+python -u scripts/train_oracle_bc.py --config configs/junqi_full.yaml --dataset runs/policy_dataset/v9_oraclemix_explore_soft10k_seed70.npz runs/policy_dataset/v9_oraclemix_deterministic_soft10k_seed71.npz --epochs 10 --batch-size 256 --learning-rate 0.00008 --target-temperature 1.0 --masked-transformer --transformer-hidden 192 --transformer-heads 8 --transformer-layers 4 --transformer-ff-hidden 768 --device cpu --seed 72 --out-dir runs/transformer_distill_v9_soft20k_h192_l4_h8_seed72 --checkpoint-every 5
+```
+
+结果：
+
+- top1_acc：`0.333 -> 0.513`
+- final 100 局：vs heuristic `0.545`，vs oracle `0.215`
+- checkpoint_5 100 局：vs heuristic `0.520`，vs oracle `0.180`
+
+结论：
+
+- 当前 soft-logit top-k 蒸馏不如 hard-label policy distillation。
+- 当前最佳 Transformer 仍是 `runs/transformer_distill_v9_mix20k_h192_l4_h8_seed52`。
+- 当前总体最佳仍是 v9 MLP：`runs/rllib_mask_full_rules_v9_bigmlp_partial_v2_oraclemix_i10_seed16/checkpoint_10`。
+- 如果继续 Transformer，下一步不要简单增加 epochs；应做 validation-based checkpoint selection，或者改用更多样的 teacher pool（v8/v9/v10 多 checkpoint）而不是单 v9 teacher。
+
+### 2026-06-28 为什么 checkpoint5 经常优于 checkpoint20
+
+现象：多条路线中经常训练到 checkpoint20，但最佳评估点在 checkpoint5 或 checkpoint10。
+
+主要原因：
+
+- PPO 在非完全信息自博弈/混合对手环境中不是单调改进算法。策略更新可能提升当前训练对手上的即时回报，同时破坏对 heuristic/oracle 的泛化。
+- `oracle_mix`、self-play 这类对手分布本身非平稳。对手变强或同步后，策略会快速适应当前分布，早期 checkpoint 反而保留了更通用的策略。
+- 完整军棋奖励稀疏，20 局训练内评估方差较大；一次 checkpoint 的小样本高分不一定稳定，但“后期退化”在 100 局复评中也多次出现。
+- 高熵探索和低熵巩固有阶段性最优点。继续训练会降低策略多样性，可能让模型变得更确定但更容易被 oracle/heuristic 剥削。
+- 更大模型尤其明显：容量提升后更容易快速过拟合当前 curriculum，因此“训练更久”不等价于“评测更强”。
+
+工程改进：训练脚本加入 validation-style best checkpoint selection。
+
+新增参数：
+
+- `--best-checkpoint-metric combined|heuristic|oracle`，默认 `combined`。
+- `--early-stop-patience N`，连续 N 次 eval 没有刷新 best 时早停；默认 `0` 禁用。
+
+当 `--eval-every` 启用时，训练会计算：
+
+```text
+combined_score = 0.5 * vs_heuristic_score + 0.5 * vs_oracle_score
+```
+
+并自动保存：
+
+```text
+<out-dir>/best_checkpoint
+```
+
+推荐以后所有实验都采用短周期密集评估，而不是只看最后 checkpoint：
+
+```powershell
+python -u scripts/train_rllib_ppo.py ... --eval-every 5 --eval-games 50 --checkpoint-every 5 --best-checkpoint-metric combined --early-stop-patience 2
+```
+
+如果训练昂贵，可先用 20 局 eval 做筛选，再对候选 `best_checkpoint` 和若干 `checkpoint_N` 做 100 局正式复评。
+
+### 2026-06-29 重要路线重训与 best-checkpoint 复评
+
+按新的 best checkpoint 机制重训三条最有价值路线：
+
+1. 大 MLP partial warm-start + `oracle_mix`。
+2. Transformer distillation checkpoint + self-play。
+3. Transformer self best + 短 `oracle_mix` 微调。
+
+#### 路线 1：大 MLP partial + oracle_mix
+
+命令：
+
+```powershell
+python -u scripts/train_rllib_ppo.py --config configs/junqi_full.yaml --iterations 20 --opponent oracle_mix --action-mask --fcnet-hiddens 1024 1024 512 --fcnet-activation relu --learning-rate 0.00002 --entropy-coeff 0.0015 --seed 100 --init-checkpoint runs/rllib_mask_full_rules_v8_oraclemix_heur_i10_seed4/checkpoint_10 --init-checkpoint-partial --out-dir runs/retrain_v15_bigmlp_partial_oraclemix_seed100 --checkpoint-every 5 --eval-every 5 --eval-games 30 --eval-explore --best-checkpoint-metric combined --early-stop-patience 2
+```
+
+训练中 best：`checkpoint_5`，combined `0.475`。早停在 checkpoint15 后触发。
+
+100 局正式评估：
+
+- `runs/retrain_v15_bigmlp_partial_oraclemix_seed100/best_checkpoint`
+- seed100：vs heuristic `0.770`，vs oracle `0.325`，combined `0.5475`
+- seed0：vs heuristic `0.680`，vs oracle `0.290`，combined `0.485`
+
+#### 路线 2：Transformer distill + self-play
+
+命令：
+
+```powershell
+python -u scripts/train_rllib_ppo.py --config configs/junqi_full.yaml --iterations 10 --selfplay --selfplay-update-every 5 --action-mask --masked-transformer --transformer-hidden 192 --transformer-heads 8 --transformer-layers 4 --transformer-ff-hidden 768 --learning-rate 0.00002 --entropy-coeff 0.004 --seed 101 --init-checkpoint runs/transformer_distill_v9_mix20k_h192_l4_h8_seed52 --out-dir runs/retrain_v15_transformer_self_seed101 --checkpoint-every 5 --eval-every 5 --eval-games 30 --eval-explore --best-checkpoint-metric combined --early-stop-patience 2
+```
+
+训练中 best：`checkpoint_5`，combined `0.475`。
+
+100 局正式评估：
+
+- `runs/retrain_v15_transformer_self_seed101/best_checkpoint`
+- vs heuristic `0.705`
+- vs oracle `0.305`
+- combined `0.505`
+
+#### 路线 3：Transformer self 后 oracle_mix 微调
+
+命令：
+
+```powershell
+python -u scripts/train_rllib_ppo.py --config configs/junqi_full.yaml --iterations 5 --opponent oracle_mix --action-mask --masked-transformer --transformer-hidden 192 --transformer-heads 8 --transformer-layers 4 --transformer-ff-hidden 768 --learning-rate 0.000005 --entropy-coeff 0.001 --num-epochs 2 --seed 102 --init-checkpoint runs/retrain_v15_transformer_self_seed101/best_checkpoint --out-dir runs/retrain_v15_transformer_self_oraclemix_seed102 --checkpoint-every 5 --eval-every 5 --eval-games 30 --eval-explore --best-checkpoint-metric combined --early-stop-patience 1
+```
+
+30 局 eval：vs heuristic `0.617`，vs oracle `0.233`，combined `0.425`。不采用。
+
+#### 对照旧 v9
+
+同 seed0 复评当前 v9：
+
+- `runs/rllib_mask_full_rules_v9_bigmlp_partial_v2_oraclemix_i10_seed16/checkpoint_10`
+- vs heuristic `0.705`
+- vs oracle `0.350`
+- combined `0.5275`
+
+同 seed100 复评当前 v9：
+
+- vs heuristic `0.690`
+- vs oracle `0.285`
+- combined `0.4875`
+
+结论：
+
+- best-checkpoint 机制工作正常，确实能捕获早期最优点，并避免继续训练到退化 checkpoint。
+- 本批重训没有稳定刷新当前最佳。不同 eval seed 下 big MLP 新重训和旧 v9 各有优势，说明 100 局仍存在明显方差。
+- GUI 默认保持 v9 不变。
+- 后续若要严格选最强，需要固定多 seed 评估矩阵，例如 seed `0, 50, 100` 各 100 局，比较平均 combined，而不是单 seed 决策。
+
+### 2026-06-29 多 seed league 评估矩阵
+
+新增脚本：
+
+```powershell
+python -u scripts/eval_rllib_league.py --config configs/junqi_full.yaml --action-mask --explore --games 50 --seeds 0 50 100 --names v9_bigmlp retrain_bigmlp transformer_self --checkpoints runs/rllib_mask_full_rules_v9_bigmlp_partial_v2_oraclemix_i10_seed16/checkpoint_10 runs/retrain_v15_bigmlp_partial_oraclemix_seed100/best_checkpoint runs/rllib_mask_full_rules_v14_transformer_self_i10_seed80/checkpoint_5 --out runs/eval_league/v15_candidates_50g.jsonl
+```
+
+50 局 x 3 seed 粗筛结果：
+
+| model | heuristic mean | oracle mean | combined mean | combined std |
+|---|---:|---:|---:|---:|
+| v9_bigmlp | 0.727 | 0.327 | 0.527 | 0.039 |
+| retrain_bigmlp | 0.643 | 0.223 | 0.433 | 0.037 |
+| transformer_self | 0.647 | 0.330 | 0.488 | 0.074 |
+
+结论：`v9_bigmlp` 仍为第一，`transformer_self` 第二但方差更高，`retrain_bigmlp` 明显落后。
+
+随后只对前两名做 100 局 x 3 seed 正式对照：
+
+```powershell
+python -u scripts/eval_rllib_league.py --config configs/junqi_full.yaml --action-mask --explore --games 100 --seeds 0 50 100 --names v9_bigmlp transformer_self --checkpoints runs/rllib_mask_full_rules_v9_bigmlp_partial_v2_oraclemix_i10_seed16/checkpoint_10 runs/rllib_mask_full_rules_v14_transformer_self_i10_seed80/checkpoint_5 --out runs/eval_league/v15_top2_100g.jsonl
+```
+
+100 局正式对照：
+
+| model | seed | heuristic | oracle | combined |
+|---|---:|---:|---:|---:|
+| v9_bigmlp | 0 | 0.655 | 0.330 | 0.493 |
+| v9_bigmlp | 50 | 0.755 | 0.295 | 0.525 |
+| v9_bigmlp | 100 | 0.750 | 0.280 | 0.515 |
+| transformer_self | 0 | 0.720 | 0.305 | 0.512 |
+| transformer_self | 50 | 0.645 | 0.280 | 0.463 |
+| transformer_self | 100 | 0.705 | 0.350 | 0.527 |
+
+100 局均值：
+
+| model | heuristic mean | oracle mean | combined mean |
+|---|---:|---:|---:|
+| v9_bigmlp | 0.720 | 0.302 | 0.511 |
+| transformer_self | 0.690 | 0.312 | 0.501 |
+
+结论：
+
+- 100 局 x 3 seed 下，`v9_bigmlp` 仍以 combined `0.511` 小幅领先 `transformer_self` 的 `0.501`。
+- `transformer_self` 对 oracle 均值略高，但 heuristic 均值低，综合仍未超过 v9。
+- 当前 GUI 默认继续保持 `v9_bigmlp`。
+- 若后续要推进 Transformer，目标应是提升 heuristic 稳定性，而不是继续牺牲 heuristic 去换 oracle 分数。
+
+### 2026-06-28 Transformer Self 路线
+
+从当前最佳 Transformer distillation checkpoint 出发，尝试 self-play，让 Transformer 不再只模仿 v9，而是通过自身对抗改进：
+
+```powershell
+python -u scripts/train_rllib_ppo.py --config configs/junqi_full.yaml --iterations 10 --selfplay --selfplay-update-every 5 --action-mask --masked-transformer --transformer-hidden 192 --transformer-heads 8 --transformer-layers 4 --transformer-ff-hidden 768 --transformer-dropout 0.0 --train-batch-size 4096 --minibatch-size 512 --num-epochs 4 --learning-rate 0.00002 --entropy-coeff 0.004 --device cpu --seed 80 --init-checkpoint runs/transformer_distill_v9_mix20k_h192_l4_h8_seed52 --out-dir runs/rllib_mask_full_rules_v14_transformer_self_i10_seed80 --checkpoint-every 5 --eval-every 5 --eval-games 20 --eval-explore
+```
+
+训练在第 9 轮后因 CPU 超时中断，但 `checkpoint_5` 已保存。
+
+正式 100 局评估：
+
+- `runs/rllib_mask_full_rules_v14_transformer_self_i10_seed80/checkpoint_5`
+- vs heuristic：76 胜 19 负 5 和，score `0.785`
+- vs oracle：34 胜 66 负 0 和，score `0.340`
+
+这是当前最佳 Transformer：
+
+- heuristic 指标超过 v9 MLP 的约 `0.760`。
+- oracle 指标低于 v9 MLP 的约 `0.370`。
+- 双指标平均约 `0.5625`，非常接近 v9 MLP 的约 `0.565`。
+
+随后尝试极短 `oracle_mix` 微调：
+
+```powershell
+python -u scripts/train_rllib_ppo.py --config configs/junqi_full.yaml --iterations 5 --opponent oracle_mix --action-mask --masked-transformer --transformer-hidden 192 --transformer-heads 8 --transformer-layers 4 --transformer-ff-hidden 768 --learning-rate 0.000005 --entropy-coeff 0.001 --num-epochs 2 --init-checkpoint runs/rllib_mask_full_rules_v14_transformer_self_i10_seed80/checkpoint_5 --out-dir runs/rllib_mask_full_rules_v14_transformer_self_oraclemix_i5_seed81
+```
+
+100 局结果：
+
+- vs heuristic：score `0.730`
+- vs oracle：score `0.355`
+
+结论：
+
+- Transformer self-play 是有效路线，显著提升了纯 distillation Transformer。
+- oracle_mix 微调不采用：oracle 略升但 heuristic 明显下降，综合不如 self checkpoint_5。
+- 当前最佳 Transformer 为 `runs/rllib_mask_full_rules_v14_transformer_self_i10_seed80/checkpoint_5`。
+- 当前总体最佳仍可保留 v9 MLP，除非更重视 heuristic 表现和 Transformer 的后续可扩展性。

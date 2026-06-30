@@ -48,6 +48,47 @@ class OpponentPool(Agent):
         return self.active.act(env, player)
 
 
+class AgentPool(Agent):
+    """Sample one Agent from a fixed pool for each episode."""
+
+    def __init__(
+        self,
+        agents: list[Agent],
+        *,
+        probabilities: np.ndarray | list[float] | None = None,
+        seed: int = 0,
+    ) -> None:
+        if not agents:
+            raise ValueError("AgentPool requires at least one agent")
+        self._rng = np.random.default_rng(seed)
+        self.agents = agents
+        if probabilities is None:
+            self.probabilities = np.full(len(agents), 1.0 / len(agents))
+        else:
+            self.probabilities = np.asarray(probabilities, dtype=np.float64)
+            if self.probabilities.shape != (len(agents),):
+                raise ValueError("AgentPool probabilities length must match agents")
+            total = float(self.probabilities.sum())
+            if total <= 0.0:
+                raise ValueError("AgentPool probabilities must have positive sum")
+            self.probabilities = self.probabilities / total
+        self.active = self.agents[0]
+
+    @property
+    def pool_size(self) -> int:
+        return len(self.agents)
+
+    def reset(self) -> None:
+        idx = int(self._rng.choice(len(self.agents), p=self.probabilities))
+        self.active = self.agents[idx]
+        reset = getattr(self.active, "reset", None)
+        if reset is not None:
+            reset()
+
+    def act(self, env: JunqiEnv, player: int) -> int:
+        return self.active.act(env, player)
+
+
 class PSROPool(Agent):
     """PSRO opponent pool with weight-swapping for learned opponents.
 

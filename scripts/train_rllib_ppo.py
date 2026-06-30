@@ -15,7 +15,7 @@ from junqi.agents.heuristic_agent import HeuristicAgent
 from junqi.agents.oracle_expert import OracleExpertAgent
 from junqi.agents.random_agent import RandomAgent
 from junqi.train.evaluate import evaluate
-from junqi.train.sb3_env import JunqiSB3Env
+from junqi.train.sb3_env import AgentPool, JunqiSB3Env, make_sb3_opponent
 from junqi.train.rllib_mask import JunqiRLlibMaskedEnv, register_action_mask_model
 from junqi.train.train import resolve_device, set_seed
 from scripts.eval_rllib_policy import RLlibAgentAdapter
@@ -185,6 +185,11 @@ def main() -> None:
     parser.add_argument("--psro", action="store_true", help="PSRO opponent pool: heuristic + random + frozen policy snapshots")
     parser.add_argument("--psro-snapshot-every", type=int, default=5, help="add a new policy snapshot to the pool every N iterations")
     parser.add_argument("--psro-max-pool", type=int, default=6, help="maximum total opponents in the pool")
+    parser.add_argument("--league-checkpoints", nargs="*", default=[], help="fixed RLlib checkpoints to include in the opponent league")
+    parser.add_argument("--league-names", nargs="*", default=None, help="optional labels for --league-checkpoints")
+    parser.add_argument("--league-scripted", nargs="*", default=[], help="scripted opponents to include; names accepted by make_sb3_opponent")
+    parser.add_argument("--league-probs", type=float, nargs="*", default=None, help="optional sampling probabilities for scripted + checkpoint opponents")
+    parser.add_argument("--league-explore", action="store_true", help="sample actions from checkpoint opponents in the league")
     parser.add_argument("--learning-rate", type=float, default=3e-4)
     parser.add_argument("--train-batch-size", type=int, default=2048)
     parser.add_argument("--minibatch-size", type=int, default=256)
@@ -215,8 +220,19 @@ def main() -> None:
     parser.add_argument("--eval-every", type=int, default=0)
     parser.add_argument("--eval-games", type=int, default=100)
     parser.add_argument("--eval-explore", action="store_true")
+    parser.add_argument("--best-checkpoint-metric", choices=["combined", "heuristic", "oracle"], default="combined")
+    parser.add_argument("--early-stop-patience", type=int, default=0, help="stop after N evals without best-metric improvement; 0 disables")
     parser.add_argument("--out-dir", default="runs/rllib_ppo_ladder7")
     args = parser.parse_args()
+
+    if args.league_names is not None and len(args.league_names) != len(args.league_checkpoints):
+        raise SystemExit("--league-names length must match --league-checkpoints length")
+    if args.league_probs is not None:
+        league_size = len(args.league_scripted) + len(args.league_checkpoints)
+        if len(args.league_probs) != league_size:
+            raise SystemExit("--league-probs length must match --league-scripted + --league-checkpoints")
+    if (args.league_scripted or args.league_checkpoints) and (args.selfplay or args.psro):
+        raise SystemExit("--league-* opponents are mutually exclusive with --selfplay/--psro for now")
 
     try:
         import ray
@@ -258,8 +274,43 @@ def main() -> None:
 
     # ---- build opponent infrastructure (self-play or PSRO) ----
     opp_algo = None
+    league_algos = []
     psro_pool = None
     use_selfplay = args.selfplay or args.psro
+    use_league = bool(args.league_scripted or args.league_checkpoints)
+
+    if use_league:
+        import numpy as np
+
+        league_agents = []
+        league_labels = []
+        for i, name in enumerate(args.league_scripted):
+            league_agents.append(make_sb3_opponent(name, seed=args.seed + 700 + i * 997))
+            league_labels.append(name)
+        checkpoint_names = args.league_names or [Path(path).name for path in args.league_checkpoints]
+        for i, (name, checkpoint) in enumerate(zip(checkpoint_names, args.league_checkpoints)):
+            league_algo = Algorithm.from_checkpoint(str(Path(checkpoint).resolve()))
+            league_algos.append(league_algo)
+            league_agents.append(
+                RLlibAgentAdapter(
+                    league_algo,
+                    explore=args.league_explore,
+                    action_mask=args.action_mask,
+                    rng=np.random.default_rng(args.seed + 900 + i),
+                )
+            )
+            league_labels.append(name)
+        _opponent_ref[0] = AgentPool(
+            league_agents,
+            probabilities=args.league_probs,
+            seed=args.seed + 650,
+        )
+        print(
+            "[league] fixed opponent pool="
+            + ", ".join(league_labels)
+            + f" explore={args.league_explore}",
+            flush=True,
+        )
 
     if use_selfplay:
         import copy
@@ -333,7 +384,7 @@ def main() -> None:
             src_algo.stop()
     print(
         f"[config] iterations={args.iterations}"
-        f" opponent={'psro' if args.psro else 'selfplay' if args.selfplay else args.opponent}"
+        f" opponent={'league' if use_league else 'psro' if args.psro else 'selfplay' if args.selfplay else args.opponent}"
         f" device={device} out={out_dir}",
         flush=True,
     )
@@ -342,6 +393,9 @@ def main() -> None:
         eval_heur = HeuristicAgent(seed=args.seed + 12)
         eval_oracle = OracleExpertAgent(seed=args.seed + 13)
         history = []
+        best_score = float("-inf")
+        best_iteration = 0
+        evals_without_improve = 0
         for i in range(1, args.iterations + 1):
             result = algo.train()
             reward_mean = result.get("episode_reward_mean", result.get("env_runners", {}).get("episode_return_mean"))
@@ -369,18 +423,55 @@ def main() -> None:
                     "iteration": i,
                     "vs_heuristic_score": vs_heur.score,
                     "vs_oracle_score": vs_oracle.score,
+                    "combined_score": 0.5 * (vs_heur.score + vs_oracle.score),
                 }
                 history.append(row)
                 print(f"  [eval@{i}] vs_heuristic {vs_heur}", flush=True)
                 print(f"  [eval@{i}] vs_oracle {vs_oracle}", flush=True)
+                metric = row["combined_score"]
+                if args.best_checkpoint_metric == "heuristic":
+                    metric = row["vs_heuristic_score"]
+                elif args.best_checkpoint_metric == "oracle":
+                    metric = row["vs_oracle_score"]
+                row["best_metric"] = metric
+                if metric > best_score:
+                    best_score = metric
+                    best_iteration = i
+                    evals_without_improve = 0
+                    best_ckpt = algo.save(str(out_dir / "best_checkpoint"))
+                    best_path = getattr(best_ckpt, "checkpoint", best_ckpt)
+                    print(
+                        f"  [best@{i}] metric={metric:.3f}"
+                        f" combined={row['combined_score']:.3f}"
+                        f" heuristic={vs_heur.score:.3f} oracle={vs_oracle.score:.3f}"
+                        f" path={best_path}",
+                        flush=True,
+                    )
+                else:
+                    evals_without_improve += 1
+                    print(
+                        f"  [no-best@{i}] metric={metric:.3f} best={best_score:.3f}@{best_iteration}",
+                        flush=True,
+                    )
                 with open(out_dir / "history.yaml", "w", encoding="utf-8") as f:
                     yaml.safe_dump(history, f, allow_unicode=True)
+                if args.early_stop_patience and evals_without_improve >= args.early_stop_patience:
+                    print(
+                        f"[early-stop] no best improvement for {evals_without_improve} evals;"
+                        f" best={best_score:.3f}@{best_iteration}",
+                        flush=True,
+                    )
+                    break
         checkpoint = algo.save(str(out_dir))
         checkpoint_path = getattr(checkpoint, "checkpoint", checkpoint)
         with open(out_dir / "config.yaml", "w", encoding="utf-8") as f:
             yaml.safe_dump(cfg_dict, f, allow_unicode=True)
+        with open(out_dir / "run_args.yaml", "w", encoding="utf-8") as f:
+            yaml.safe_dump(vars(args), f, allow_unicode=True)
         print(f"[saved] {checkpoint_path}", flush=True)
     finally:
+        for league_algo in league_algos:
+            league_algo.stop()
         if opp_algo is not None:
             opp_algo.stop()
         algo.stop()

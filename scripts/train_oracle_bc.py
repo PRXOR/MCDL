@@ -66,7 +66,7 @@ def batch_iter(n: int, batch_size: int, rng: np.random.Generator):
 def main() -> None:
     parser = argparse.ArgumentParser(description="Oracle BC warm-start for RLlib action-mask PPO")
     parser.add_argument("--config", default="configs/junqi_full.yaml")
-    parser.add_argument("--dataset", required=True)
+    parser.add_argument("--dataset", required=True, nargs="+", help="one or more .npz datasets")
     parser.add_argument("--epochs", type=int, default=5)
     parser.add_argument("--batch-size", type=int, default=128)
     parser.add_argument("--learning-rate", type=float, default=1e-4)
@@ -92,6 +92,7 @@ def main() -> None:
     parser.add_argument("--device", default="cpu", choices=["cpu", "cuda", "auto"])
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out-dir", default="runs/oracle_bc")
+    parser.add_argument("--checkpoint-every", type=int, default=0)
     args = parser.parse_args()
 
     try:
@@ -107,13 +108,13 @@ def main() -> None:
     set_seed(args.seed)
     rng = np.random.default_rng(args.seed)
 
-    data = np.load(args.dataset)
-    obs = data["obs"].astype(np.float32)
-    action_mask = data["action_mask"].astype(np.float32)
-    actions = data["action"].astype(np.int64)
-    topk_actions = data["topk_actions"].astype(np.int64)
-    topk_scores = data["topk_scores"].astype(np.float32)
-    leaky = data["leaky"].astype(bool)
+    datasets = [np.load(path) for path in args.dataset]
+    obs = np.concatenate([data["obs"].astype(np.float32) for data in datasets], axis=0)
+    action_mask = np.concatenate([data["action_mask"].astype(np.float32) for data in datasets], axis=0)
+    actions = np.concatenate([data["action"].astype(np.int64) for data in datasets], axis=0)
+    topk_actions = np.concatenate([data["topk_actions"].astype(np.int64) for data in datasets], axis=0)
+    topk_scores = np.concatenate([data["topk_scores"].astype(np.float32) for data in datasets], axis=0)
+    leaky = np.concatenate([data["leaky"].astype(bool) for data in datasets], axis=0)
     if len(obs) == 0:
         raise SystemExit("empty dataset")
 
@@ -152,7 +153,7 @@ def main() -> None:
 
         n = len(obs)
         print(
-            f"[bc] dataset={args.dataset} samples={n} leak_rate={float(leaky.mean()):.3f} "
+            f"[bc] datasets={len(args.dataset)} samples={n} leak_rate={float(leaky.mean()):.3f} "
             f"epochs={args.epochs} device={device} out={out_dir}",
             flush=True,
         )
@@ -201,6 +202,10 @@ def main() -> None:
                 f"top1_acc={correct / n:.3f}",
                 flush=True,
             )
+            if args.checkpoint_every and epoch % args.checkpoint_every == 0:
+                ckpt = algo.save(str(out_dir / f"checkpoint_{epoch}"))
+                ckpt_path = getattr(ckpt, "checkpoint", ckpt)
+                print(f"  [checkpoint@{epoch}] {ckpt_path}", flush=True)
 
         checkpoint = algo.save(str(out_dir))
         checkpoint_path = getattr(checkpoint, "checkpoint", checkpoint)
