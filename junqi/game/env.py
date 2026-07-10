@@ -74,6 +74,8 @@ class JunqiEnv:
         self._rng = np.random.default_rng()
         self.last_move: MoveResult | None = None
         self._last_shaping: tuple[float, float] = (0.0, 0.0)
+        self._position_visits: dict[bytes, int] = {}
+        self._last_repetition_count: int = 0
 
     # ---------------------------------------------------------------- 生命周期
 
@@ -87,6 +89,8 @@ class JunqiEnv:
         self.winner = None
         self.last_move = None
         self._last_shaping = (0.0, 0.0)
+        self._position_visits = {self._position_key(): 1}
+        self._last_repetition_count = 0
         return self.observe(), self._info()
 
     def step(self, action: int) -> tuple[np.ndarray, float, bool, dict]:
@@ -113,8 +117,11 @@ class JunqiEnv:
                 s0 -= self.cfg.step_penalty
             else:
                 s1 -= self.cfg.step_penalty
-        self._last_shaping = (s0, s1)
-
+        if self.cfg.shaping and self.cfg.quiet_move_penalty and result.combat is None:
+            if mover == 0:
+                s0 -= self.cfg.quiet_move_penalty
+            else:
+                s1 -= self.cfg.quiet_move_penalty
         reward = 0.0
         # 终局判定 ①：夺旗
         if result.flag_captured:
@@ -135,8 +142,19 @@ class JunqiEnv:
                 self.winner = None
                 reward = self.cfg.draw_penalty
 
+        self._last_repetition_count = 0
         if not self.done:
             self.current_player = 1 - mover
+            if self.cfg.shaping and self.cfg.repetition_penalty:
+                key = self._position_key()
+                self._last_repetition_count = self._position_visits.get(key, 0)
+                self._position_visits[key] = self._last_repetition_count + 1
+                if self._last_repetition_count:
+                    if mover == 0:
+                        s0 -= self.cfg.repetition_penalty
+                    else:
+                        s1 -= self.cfg.repetition_penalty
+        self._last_shaping = (s0, s1)
 
         return self.observe(), reward, self.done, self._info()
 
@@ -173,6 +191,15 @@ class JunqiEnv:
     def num_actions(self) -> int:
         return self.cfg.num_actions
 
+    def _position_key(self) -> bytes:
+        """Physical position plus side to move; excludes mutable belief bookkeeping."""
+        assert self.board is not None
+        return (
+            bytes((self.current_player,))
+            + self.board.owner.tobytes()
+            + self.board.piece.tobytes()
+        )
+
     def _info(self) -> dict:
         return {
             "current_player": self.current_player,
@@ -180,4 +207,5 @@ class JunqiEnv:
             "winner": self.winner,
             "last_move": self.last_move,
             "shaping": self._last_shaping,  # (对玩家0, 对玩家1) 的本步 shaping 增量
+            "repetition_count": self._last_repetition_count,
         }

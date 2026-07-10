@@ -5,10 +5,12 @@ from __future__ import annotations
 import numpy as np
 
 from ..agents.base import Agent
+from ..agents.belief_search import BeliefConsistentSearchAgent, RecoveredBeliefSearchAgent
 from ..agents.heuristic_agent import HeuristicAgent
 from ..agents.oracle_expert import OracleExpertAgent
 from ..agents.oracle_search import OracleSearchAgent
 from ..agents.random_agent import RandomAgent
+from ..agents.recovered_search import RecoveredSearchAgent
 from ..game.config import GameConfig
 from ..game.env import JunqiEnv
 from .selfplay import terminal_reward
@@ -23,6 +25,159 @@ except ImportError:  # pragma: no cover
 GymEnvBase = gym.Env if gym is not None else object
 
 
+def _parse_oracle_search_name(name: str) -> tuple[int, int] | None:
+    if name == "oracle_search":
+        return 2, 8
+    prefix = "oracle_search:"
+    if not name.startswith(prefix):
+        return None
+    depth = 2
+    top_k = 8
+    for part in name[len(prefix):].split(","):
+        if not part:
+            continue
+        key, sep, value = part.partition("=")
+        if not sep:
+            raise ValueError(f"invalid oracle_search option: {part!r}")
+        if key == "depth":
+            depth = int(value)
+        elif key in {"top_k", "top-k"}:
+            top_k = int(value)
+        else:
+            raise ValueError(f"unknown oracle_search option: {key!r}")
+    return depth, top_k
+
+
+def _parse_belief_search_name(name: str) -> dict | None:
+    if name == "belief_search":
+        return {
+            "depth": 2,
+            "top_k": 4,
+            "samples": 8,
+            "min_agreement": 0.6,
+            "min_margin": 0.25,
+        }
+    prefix = "belief_search:"
+    if not name.startswith(prefix):
+        return None
+    options = {
+        "depth": 2,
+        "top_k": 4,
+        "samples": 8,
+        "min_agreement": 0.6,
+        "min_margin": 0.25,
+    }
+    for part in name[len(prefix):].split(","):
+        if not part:
+            continue
+        key, sep, value = part.partition("=")
+        if not sep:
+            raise ValueError(f"invalid belief_search option: {part!r}")
+        if key == "depth":
+            options["depth"] = int(value)
+        elif key in {"top_k", "top-k"}:
+            options["top_k"] = int(value)
+        elif key == "samples":
+            options["samples"] = int(value)
+        elif key in {"min_agreement", "min-agreement"}:
+            options["min_agreement"] = float(value)
+        elif key in {"min_margin", "min-margin"}:
+            options["min_margin"] = float(value)
+        else:
+            raise ValueError(f"unknown belief_search option: {key!r}")
+    return options
+
+
+def _parse_recovered_search_name(name: str) -> dict | None:
+    if name == "recovered_search":
+        return {
+            "depth": 3,
+            "top_k": 10,
+            "time_limit_ms": 0,
+            "tt_size": 200_000,
+            "tie_break": "random",
+        }
+    prefix = "recovered_search:"
+    if not name.startswith(prefix):
+        return None
+    options = {
+        "depth": 3,
+        "top_k": 10,
+        "time_limit_ms": 0,
+        "tt_size": 200_000,
+        "tie_break": "random",
+    }
+    for part in name[len(prefix):].split(","):
+        if not part:
+            continue
+        key, sep, value = part.partition("=")
+        if not sep:
+            raise ValueError(f"invalid recovered_search option: {part!r}")
+        if key == "depth":
+            options["depth"] = int(value)
+        elif key in {"top_k", "top-k"}:
+            options["top_k"] = int(value)
+        elif key in {"time_limit_ms", "time-limit-ms"}:
+            options["time_limit_ms"] = int(value)
+        elif key in {"tt_size", "tt-size"}:
+            options["tt_size"] = int(value)
+        elif key in {"tie_break", "tie-break"}:
+            if value not in {"random", "first"}:
+                raise ValueError(f"invalid recovered_search tie_break: {value!r}")
+            options["tie_break"] = value
+        else:
+            raise ValueError(f"unknown recovered_search option: {key!r}")
+    return options
+
+
+def _parse_recovered_belief_search_name(name: str) -> dict | None:
+    if name == "recovered_belief_search":
+        return {
+            "depth": 2,
+            "top_k": 4,
+            "samples": 6,
+            "min_agreement": 0.67,
+            "min_margin": 0.34,
+            "time_limit_ms": 200,
+            "tt_size": 100_000,
+        }
+    prefix = "recovered_belief_search:"
+    if not name.startswith(prefix):
+        return None
+    options = {
+        "depth": 2,
+        "top_k": 4,
+        "samples": 6,
+        "min_agreement": 0.67,
+        "min_margin": 0.34,
+        "time_limit_ms": 200,
+        "tt_size": 100_000,
+    }
+    for part in name[len(prefix):].split(","):
+        if not part:
+            continue
+        key, sep, value = part.partition("=")
+        if not sep:
+            raise ValueError(f"invalid recovered_belief_search option: {part!r}")
+        if key == "depth":
+            options["depth"] = int(value)
+        elif key in {"top_k", "top-k"}:
+            options["top_k"] = int(value)
+        elif key == "samples":
+            options["samples"] = int(value)
+        elif key in {"min_agreement", "min-agreement"}:
+            options["min_agreement"] = float(value)
+        elif key in {"min_margin", "min-margin"}:
+            options["min_margin"] = float(value)
+        elif key in {"time_limit_ms", "time-limit-ms"}:
+            options["time_limit_ms"] = int(value)
+        elif key in {"tt_size", "tt-size"}:
+            options["tt_size"] = int(value)
+        else:
+            raise ValueError(f"unknown recovered_belief_search option: {key!r}")
+    return options
+
+
 def make_fixed_opponent(name: str, *, seed: int) -> Agent:
     if name == "random":
         return RandomAgent(seed=seed)
@@ -30,8 +185,19 @@ def make_fixed_opponent(name: str, *, seed: int) -> Agent:
         return HeuristicAgent(seed=seed)
     if name == "oracle":
         return OracleExpertAgent(seed=seed)
-    if name == "oracle_search":
-        return OracleSearchAgent(seed=seed)
+    parsed_search = _parse_oracle_search_name(name)
+    if parsed_search is not None:
+        depth, top_k = parsed_search
+        return OracleSearchAgent(depth=depth, top_k=top_k, seed=seed)
+    parsed_belief_search = _parse_belief_search_name(name)
+    if parsed_belief_search is not None:
+        return BeliefConsistentSearchAgent(**parsed_belief_search, seed=seed)
+    parsed_recovered_search = _parse_recovered_search_name(name)
+    if parsed_recovered_search is not None:
+        return RecoveredSearchAgent(**parsed_recovered_search, seed=seed)
+    parsed_recovered_belief_search = _parse_recovered_belief_search_name(name)
+    if parsed_recovered_belief_search is not None:
+        return RecoveredBeliefSearchAgent(**parsed_recovered_belief_search, seed=seed)
     raise ValueError(f"unknown SB3 opponent: {name}")
 
 
@@ -158,6 +324,25 @@ def make_sb3_opponent(name: str, *, seed: int) -> Agent:
     return make_fixed_opponent(name, seed=seed)
 
 
+class RecoveredRewardPotential:
+    """Bounded full-state potential derived from the recovered evaluator.
+
+    Used only during training.  Taking differences of this value across a
+    transition supplies dense credit while preserving the terminal objective
+    when ``gamma=1``.
+    """
+
+    def __init__(self, *, normalizer: float = 3000.0) -> None:
+        if normalizer <= 0.0:
+            raise ValueError("RecoveredRewardPotential normalizer must be > 0")
+        self.normalizer = float(normalizer)
+        self._evaluator = RecoveredSearchAgent(depth=1, top_k=1, tie_break="first", seed=0)
+
+    def __call__(self, env: JunqiEnv, player: int) -> float:
+        raw = self._evaluator.evaluate(env, player)
+        return float(np.tanh(raw / self.normalizer))
+
+
 class JunqiSB3Env(GymEnvBase):  # type: ignore[misc]
     metadata = {"render_modes": ["text"]}
 
@@ -169,6 +354,9 @@ class JunqiSB3Env(GymEnvBase):  # type: ignore[misc]
         opponent_name: str = "heuristic",
         seed: int = 0,
         alternate_player: bool = True,
+        reward_potential=None,
+        reward_potential_coeff: float = 0.0,
+        reward_potential_gamma: float = 1.0,
     ) -> None:
         if gym is None or spaces is None:  # pragma: no cover
             raise ImportError("Install gymnasium and stable-baselines3 to use JunqiSB3Env")
@@ -177,6 +365,9 @@ class JunqiSB3Env(GymEnvBase):  # type: ignore[misc]
         self.env = JunqiEnv(cfg)
         self.opponent = opponent or make_sb3_opponent(opponent_name, seed=seed + 17)
         self.alternate_player = bool(alternate_player)
+        self.reward_potential = reward_potential
+        self.reward_potential_coeff = float(reward_potential_coeff)
+        self.reward_potential_gamma = float(reward_potential_gamma)
         self.ppo_player = 0
         self.episode_idx = 0
         self._rng = np.random.default_rng(seed)
@@ -193,6 +384,11 @@ class JunqiSB3Env(GymEnvBase):  # type: ignore[misc]
         if not legal:
             return 0
         return legal[int(action) % len(legal)]
+
+    def _reward_potential_value(self) -> float:
+        if self.reward_potential is None or self.env.done:
+            return 0.0
+        return self.reward_potential_coeff * float(self.reward_potential(self.env, self.ppo_player))
 
     def _opponent_until_agent_turn(self) -> tuple[float, bool]:
         reward = 0.0
@@ -259,6 +455,7 @@ class JunqiSB3Env(GymEnvBase):  # type: ignore[misc]
             obs = self.env.observe(self.ppo_player).astype(np.float32)
             return obs, 0.0, True, False, {"winner": self.env.winner}
 
+        potential_before = self._reward_potential_value()
         reward = 0.0
         mapped_action = self._map_action(action)
         _, _, _, info = self.env.step(mapped_action)
@@ -268,8 +465,13 @@ class JunqiSB3Env(GymEnvBase):  # type: ignore[misc]
         else:
             opp_reward, _ = self._opponent_until_agent_turn()
             reward += opp_reward
+        potential_shaping = self.reward_potential_gamma * self._reward_potential_value() - potential_before
+        reward += potential_shaping
         obs = self.env.observe(self.ppo_player).astype(np.float32)
-        return obs, float(reward), bool(self.env.done), False, {"winner": self.env.winner}
+        return obs, float(reward), bool(self.env.done), False, {
+            "winner": self.env.winner,
+            "reward_potential_shaping": float(potential_shaping),
+        }
 
     def render(self):
         return self.env.render(viewer=self.ppo_player)

@@ -26,6 +26,8 @@ class GameConfig:
         shaping: 是否启用 reward shaping（吃子奖励 / 被吃惩罚 / 每步惩罚）。
         shaping_scale: 材料奖励整体缩放系数（乘到 MATERIAL_VALUE 上）。
         step_penalty: 每走一步对行动方的小惩罚，抑制拖延、鼓励尽快决胜。
+        quiet_move_penalty: 移动到空位且未发生交战时对行动方的额外惩罚。
+        repetition_penalty: 行动后重现历史真实局面时对行动方的惩罚。
     """
 
     height: int = 5
@@ -48,6 +50,8 @@ class GameConfig:
     shaping: bool = False
     shaping_scale: float = 0.1
     step_penalty: float = 0.0
+    quiet_move_penalty: float = 0.0
+    repetition_penalty: float = 0.0
     draw_penalty: float = 0.0
     belief_version: int = 2
 
@@ -87,6 +91,10 @@ class GameConfig:
             raise ValueError(f"未知 board_type: {self.board_type!r}")
         if self.belief_version not in {2, 3}:
             raise ValueError(f"unsupported belief_version: {self.belief_version!r}")
+        if self.repetition_penalty < 0.0:
+            raise ValueError("repetition_penalty must be >= 0")
+        if self.quiet_move_penalty < 0.0:
+            raise ValueError("quiet_move_penalty must be >= 0")
 
     def piece_list(self) -> list[Piece]:
         """展开成单个棋子的列表（用于随机布局）。顺序按 ALL_PIECES 稳定。"""
@@ -118,7 +126,8 @@ def game_config_from_dict(d: dict) -> GameConfig:
     kwargs: dict = {}
     for key in (
         "height", "width", "setup_rows", "board_type", "max_moves", "mine_kills_both",
-        "shaping", "shaping_scale", "step_penalty", "draw_penalty", "belief_version",
+        "shaping", "shaping_scale", "step_penalty", "quiet_move_penalty",
+        "repetition_penalty", "draw_penalty", "belief_version",
     ):
         if key in d:
             kwargs[key] = d[key]

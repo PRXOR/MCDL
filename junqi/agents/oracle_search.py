@@ -54,6 +54,25 @@ class OracleSearchAgent(Agent):
             alpha = max(alpha, best_score)
         return int(self._rng.choice(best_actions))
 
+    def rank_actions(self, env: JunqiEnv, player: int, *, limit: int | None = None) -> list[tuple[float, int]]:
+        """Return searched action scores sorted best-first.
+
+        This is intended for offline teacher datasets.  It scores each top-level
+        candidate independently so the returned values can be used as soft
+        distillation targets.
+        """
+        moves = env.legal_actions(player)
+        if not moves:
+            return []
+        ordered = self._ordered_actions(env, player, moves)
+        if limit is not None and limit > 0:
+            ordered = ordered[:limit]
+        scored = [
+            (self._search(self._next_env(env, action), player, self.depth - 1, -math.inf, math.inf), action)
+            for action in ordered
+        ]
+        return sorted(scored, key=lambda item: item[0], reverse=True)
+
     def _search(
         self,
         env: JunqiEnv,

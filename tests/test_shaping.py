@@ -6,6 +6,7 @@ from junqi.game.board import NUM_DIRS, Board
 from junqi.game.config import GameConfig
 from junqi.game.env import JunqiEnv, shaping_delta
 from junqi.game.pieces import MATERIAL_VALUE, Combat, Piece
+from junqi.train.sb3_env import JunqiSB3Env, RecoveredRewardPotential
 
 
 def _two_piece_board(cfg, atk, dfn):
@@ -95,6 +96,75 @@ def test_step_penalty_in_info():
     assert np.isclose(s[mover], -0.01)
 
 
+def test_quiet_move_penalty_only_applies_without_combat():
+    cfg = GameConfig(shaping=True, shaping_scale=0.0, quiet_move_penalty=0.03)
+    env = JunqiEnv(cfg)
+    env.reset(seed=8)
+    mover = env.current_player
+
+    _, _, _, info = env.step(env.legal_actions()[0])
+
+    assert info["last_move"].combat is None
+    assert np.isclose(info["shaping"][mover], -0.03)
+
+    combat_env = JunqiEnv(cfg)
+    combat_env.reset(seed=9)
+    combat_env.board = _two_piece_board(cfg, Piece.COMMANDER, Piece.COMPANY)
+    combat_env.current_player = 0
+    combat_env._position_visits = {combat_env._position_key(): 1}
+    _, _, _, combat_info = combat_env.step((2 * cfg.width + 2) * NUM_DIRS + 3)
+    assert combat_info["last_move"].combat == Combat.ATK_WINS
+    assert np.isclose(combat_info["shaping"][0], 0.0)
+
+
+def test_repetition_penalty_charged_to_player_recreating_position():
+    cfg = GameConfig(shaping=True, repetition_penalty=0.05)
+    env = JunqiEnv(cfg)
+    env.reset(seed=3)
+    board = env.board
+    board.owner[:] = -1
+    board.piece[:] = int(Piece.EMPTY)
+    board.revealed[:] = False
+    board.owner[0, 0] = 0
+    board.piece[0, 0] = int(Piece.FLAG)
+    board.owner[4, 4] = 1
+    board.piece[4, 4] = int(Piece.FLAG)
+    board.owner[2, 1] = 0
+    board.piece[2, 1] = int(Piece.COMMANDER)
+    board.owner[3, 3] = 1
+    board.piece[3, 3] = int(Piece.COMMANDER)
+    env.current_player = 0
+    env._position_visits = {env._position_key(): 1}
+
+    w = cfg.width
+    env.step((2 * w + 1) * NUM_DIRS + 3)  # p0 right
+    env.step((3 * w + 3) * NUM_DIRS + 2)  # p1 left
+    env.step((2 * w + 2) * NUM_DIRS + 2)  # p0 left
+    _, _, done, info = env.step((3 * w + 2) * NUM_DIRS + 3)  # p1 right
+
+    assert not done
+    assert info["repetition_count"] == 1
+    assert np.isclose(info["shaping"][0], 0.0)
+    assert np.isclose(info["shaping"][1], -0.05)
+
+
+def test_repetition_penalty_defaults_to_disabled():
+    assert GameConfig().repetition_penalty == 0.0
+    assert GameConfig().quiet_move_penalty == 0.0
+
+
+def test_terminal_move_clears_repetition_diagnostic():
+    cfg = GameConfig(shaping=True, repetition_penalty=0.05, max_moves=1)
+    env = JunqiEnv(cfg)
+    env.reset(seed=7)
+    env._last_repetition_count = 3
+
+    _, _, done, info = env.step(env.legal_actions()[0])
+
+    assert done
+    assert info["repetition_count"] == 0
+
+
 def test_env_step_returns_shaping_tuple():
     cfg = GameConfig(shaping=True)
     env = JunqiEnv(cfg)
@@ -102,3 +172,34 @@ def test_env_step_returns_shaping_tuple():
     _, _, _, info = env.step(env.legal_actions()[0])
     assert "shaping" in info
     assert isinstance(info["shaping"], tuple) and len(info["shaping"]) == 2
+
+
+def test_recovered_reward_potential_is_bounded_and_zero_sum():
+    env = JunqiEnv(GameConfig())
+    env.reset(seed=4)
+    potential = RecoveredRewardPotential(normalizer=3000.0)
+    p0 = potential(env, 0)
+    p1 = potential(env, 1)
+    assert -1.0 <= p0 <= 1.0
+    assert np.isclose(p0, -p1)
+
+
+def test_sb3_env_adds_transition_potential_difference():
+    cfg = GameConfig(shaping=False, max_moves=400)
+    wrapped = JunqiSB3Env(
+        cfg,
+        opponent_name="random",
+        seed=5,
+        alternate_player=False,
+        reward_potential=lambda env, player: float(env.move_count),
+        reward_potential_coeff=0.25,
+        reward_potential_gamma=0.5,
+    )
+    wrapped.reset(seed=6)
+    before = wrapped.env.move_count
+    action = wrapped.env.legal_actions(wrapped.ppo_player)[0]
+    _, reward, terminated, _, info = wrapped.step(action)
+    assert not terminated
+    expected = 0.25 * (0.5 * wrapped.env.move_count - before)
+    assert np.isclose(info["reward_potential_shaping"], expected)
+    assert np.isclose(reward, expected)

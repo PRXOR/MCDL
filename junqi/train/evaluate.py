@@ -61,11 +61,12 @@ def evaluate(
     *,
     games: int = 200,
     base_seed: int = 10_000,
+    start_index: int = 0,
 ) -> EvalResult:
     """评估 agent_a vs agent_b，交替先后手。统计以 agent_a 视角。"""
     env = JunqiEnv(cfg)
     wins = losses = draws = 0
-    for g in range(games):
+    for g in range(start_index, start_index + games):
         seed = base_seed + g
         if g % 2 == 0:
             # agent_a 执先手(玩家0)

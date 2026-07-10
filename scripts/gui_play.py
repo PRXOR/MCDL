@@ -177,15 +177,16 @@ class JunqiGUI:
     ARROW_FONT = ("SimHei", 9)
 
     DEFAULT_CONFIG = "configs/junqi_full_belief_v3.yaml"
-    DEFAULT_CKPT = "runs/retrain_v19_belief_v3_bigmlp_partial_oraclemix_seed200/best_checkpoint"
+    DEFAULT_AGENT_TYPE = "RLlib Masked Deterministic"
+    DEFAULT_CKPT = "runs/retrain_v57_v54_recoveredsearch_lr1e6_ent0_seed570"
 
     def __init__(self, root: tk.Tk, *, config_path: str) -> None:
         self.root = root
         self.root.title("军棋 Junqi Arena")
         self.config_path = tk.StringVar(value=config_path)
 
-        self.p0_kind = tk.StringVar(value="RLlib Masked Explore")
-        self.p1_kind = tk.StringVar(value="RLlib Masked Explore")
+        self.p0_kind = tk.StringVar(value=self.DEFAULT_AGENT_TYPE)
+        self.p1_kind = tk.StringVar(value=self.DEFAULT_AGENT_TYPE)
         self.p0_ckpt = tk.StringVar(value=self.DEFAULT_CKPT)
         self.p1_ckpt = tk.StringVar(value=self.DEFAULT_CKPT)
 

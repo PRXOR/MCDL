@@ -22,7 +22,7 @@ from junqi.agents.oracle_expert import OracleExpertAgent
 from junqi.agents.random_agent import RandomAgent
 from junqi.game.config import game_config_from_dict
 from junqi.game.env import JunqiEnv
-from junqi.train.rllib_mask import register_action_mask_model
+from junqi.train.rllib_mask import make_action_mask_model_obs, register_action_mask_model
 from junqi.train.sb3_env import make_sb3_opponent
 from scripts.eval_rllib_policy import RLlibAgentAdapter, make_env_creator
 
@@ -46,7 +46,8 @@ def teacher_topk(algo, obs: np.ndarray, mask: np.ndarray, k: int) -> tuple[np.nd
     with torch.no_grad():
         obs_t = torch.as_tensor(obs[None, :], dtype=torch.float32, device=device)
         mask_t = torch.as_tensor(mask[None, :], dtype=torch.float32, device=device)
-        logits, _ = model({"obs": {"obs": obs_t, "action_mask": mask_t}}, [], None)
+        model_obs = make_action_mask_model_obs(model, obs_t, mask_t)
+        logits, _ = model({"obs": model_obs}, [], None)
         logits = logits[0].detach().cpu().numpy().astype(np.float32)
     legal = np.flatnonzero(mask > 0.0)
     if len(legal) == 0:

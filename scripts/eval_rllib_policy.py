@@ -33,6 +33,8 @@ class RLlibAgentAdapter(Agent):
         self.explore = bool(explore)
         self.action_mask = bool(action_mask)
         self._rng = rng or np.random.default_rng()
+        model = algo.get_policy().model if self.action_mask else None
+        self.privileged_critic_size = int(getattr(model, "privileged_critic_size", 0))
 
     def act(self, env: JunqiEnv, player: int) -> int:
         raw_obs = env.observe(player).astype(np.float32)
@@ -41,6 +43,8 @@ class RLlibAgentAdapter(Agent):
                 "obs": raw_obs,
                 "action_mask": env.legal_mask(player).astype(np.float32),
             }
+            if self.privileged_critic_size > 0:
+                obs["critic_obs"] = np.zeros(self.privileged_critic_size, dtype=np.float32)
         else:
             obs = raw_obs
         try:
@@ -62,12 +66,19 @@ def make_env_creator(game_cfg, *, action_mask: bool = False):
     def _creator(env_config=None):
         env_config = env_config or {}
         env_cls = JunqiRLlibMaskedEnv if action_mask else JunqiSB3Env
-        return env_cls(
-            game_cfg,
-            opponent_name=env_config.get("opponent", "heuristic"),
-            seed=int(env_config.get("seed", 0)),
-            alternate_player=bool(env_config.get("alternate_player", True)),
-        )
+        env_kwargs = {
+            "opponent_name": env_config.get("opponent", "heuristic"),
+            "seed": int(env_config.get("seed", 0)),
+            "alternate_player": bool(env_config.get("alternate_player", True)),
+        }
+        if action_mask:
+            env_kwargs.update({
+                "privileged_critic": bool(env_config.get("privileged_critic", False)),
+                "privileged_critic_normalizer": float(
+                    env_config.get("privileged_critic_normalizer", 3000.0)
+                ),
+            })
+        return env_cls(game_cfg, **env_kwargs)
 
     return _creator
 
