@@ -24,6 +24,91 @@ def test_belief_v3_adds_candidate_piece_planes():
     assert c == 3 * encoding.NUM_PIECE_TYPES + 10
 
 
+def test_belief_v4_adds_public_history_and_progress_planes():
+    cfg = GameConfig(belief_version=4)
+    c, h, w = encoding.obs_shape(cfg)
+    assert (h, w) == (cfg.height, cfg.width)
+    assert c == 3 * encoding.NUM_PIECE_TYPES + 12 + encoding.PUBLIC_MOVE_HISTORY_LENGTH
+
+
+def test_belief_v5_separates_revealed_commander_from_turn_plane():
+    cfg = GameConfig(belief_version=5)
+    board = Board(cfg)
+    row, col = cfg.height - 1, cfg.width - 1
+    board.owner[row, col] = 1
+    board.piece[row, col] = int(Piece.COMMANDER)
+    board.revealed[row, col] = True
+    planes = encoding.encode_observation(
+        board, viewer=0, current_player=0, move_count=0
+    )
+    piece_count = encoding.NUM_PIECE_TYPES
+    commander = encoding._PIECE_INDEX[Piece.COMMANDER]
+    revealed_commander_plane = piece_count + 1 + commander
+    turn_plane = 2 * piece_count + 1
+    assert planes.shape[0] == (
+        3 * piece_count + 13 + encoding.PUBLIC_MOVE_HISTORY_LENGTH
+    )
+    assert planes[revealed_commander_plane, row, col] == 1.0
+    assert np.all(planes[turn_plane] == 1.0)
+    assert revealed_commander_plane != turn_plane
+
+
+def test_belief_v4_public_history_is_player_relative_without_piece_identity():
+    cfg = GameConfig(belief_version=4, max_moves=100)
+    board = Board(cfg)
+    history = [
+        (0, (0, 0), (1, 0), False),
+        (1, (4, 4), (3, 4), True),
+    ]
+    base = 3 * encoding.NUM_PIECE_TYPES + 10
+
+    view0 = encoding.encode_observation(
+        board,
+        viewer=0,
+        current_player=0,
+        move_count=2,
+        move_history=history,
+        no_combat_count=25,
+        repetition_count=2,
+    )
+    view1 = encoding.encode_observation(
+        board,
+        viewer=1,
+        current_player=0,
+        move_count=2,
+        move_history=history,
+        no_combat_count=25,
+        repetition_count=2,
+    )
+
+    assert view0[base, 4, 4] == -0.5
+    assert view0[base, 3, 4] == 0.5
+    assert view1[base, 4, 4] == -1.0
+    assert view1[base, 3, 4] == 1.0
+    assert view0[base + 1, 0, 0] == -0.75
+    assert view0[base + 1, 1, 0] == 0.75
+    assert np.isclose(view0[base + encoding.PUBLIC_MOVE_HISTORY_LENGTH].mean(), 0.25)
+    assert np.isclose(
+        view0[base + encoding.PUBLIC_MOVE_HISTORY_LENGTH + 1].mean(), 2.0 / 3.0
+    )
+
+
+def test_belief_v4_hidden_identity_swap_does_not_change_public_observation():
+    cfg = GameConfig(belief_version=4)
+    env = JunqiEnv(cfg)
+    before, _ = env.reset(seed=31)
+    assert env.board is not None
+    positions = list(zip(*np.where((env.board.owner == 1) & ~env.board.revealed)))
+    first = positions[0]
+    second = next(rc for rc in positions[1:] if env.board.piece[rc] != env.board.piece[first])
+    env.board.piece[first], env.board.piece[second] = (
+        env.board.piece[second],
+        env.board.piece[first],
+    )
+    after = env.observe(0)
+    np.testing.assert_array_equal(before, after)
+
+
 def test_action_index_roundtrip():
     cfg = GameConfig()
     for from_r in range(cfg.height):
@@ -88,6 +173,29 @@ def test_legal_mask_matches_env():
     mask = env.legal_mask()
     moves = set(env.legal_actions())
     assert set(np.where(mask)[0].tolist()) == moves
+
+
+def test_factorized_junqi_masks_reconstruct_flat_legal_mask():
+    cfg = GameConfig(
+        height=12,
+        width=5,
+        setup_rows=6,
+        board_type="junqi",
+    )
+    env = JunqiEnv(cfg)
+    env.reset(seed=17)
+    conditional = env.factorized_legal_mask()
+    source = env.legal_source_mask()
+    destination = env.legal_destination_mask()
+
+    assert conditional.shape == (cfg.num_cells, cfg.num_cells)
+    np.testing.assert_array_equal(conditional.reshape(-1), env.legal_mask())
+    np.testing.assert_array_equal(source, conditional.any(axis=1))
+    np.testing.assert_array_equal(destination, conditional.any(axis=0))
+    source_cell = int(np.flatnonzero(source)[0])
+    np.testing.assert_array_equal(
+        env.legal_destination_mask(source_cell), conditional[source_cell]
+    )
 
 
 def test_canonical_action_transform_is_involution():

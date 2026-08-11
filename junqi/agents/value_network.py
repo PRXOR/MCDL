@@ -26,7 +26,7 @@ class PolicyValueNet(nn.Module):
     ) -> None:
         super().__init__()
         self.cfg = cfg
-        self.c = num_obs_channels()
+        self.c = num_obs_channels(cfg)
         self.h = cfg.height
         self.w = cfg.width
         self.trunk = nn.Sequential(
@@ -65,7 +65,7 @@ class RecurrentPolicyValueNet(nn.Module):
     ) -> None:
         super().__init__()
         self.cfg = cfg
-        self.c = num_obs_channels()
+        self.c = num_obs_channels(cfg)
         self.h = cfg.height
         self.w = cfg.width
         self.recurrent_size = int(recurrent_size)

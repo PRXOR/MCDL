@@ -134,20 +134,19 @@ def is_movable(piece: Piece) -> bool:
     return piece not in IMMOVABLE and piece != Piece.EMPTY
 
 
-def resolve(attacker: Piece, defender: Piece, *, mine_kills_both: bool = True) -> Combat:
+def resolve(attacker: Piece, defender: Piece, *, mine_kills_both: bool = False) -> Combat:
     """结算一次攻击：attacker 主动走入 defender 所在格。
 
     规则优先级（与计划一致）：
       1. defender == FLAG            -> 普通子 ATK_WINS；炸弹 BOTH_DIE（调用方仍据 flag_captured 判胜负）
       2. attacker 或 defender 是炸弹 -> BOTH_DIE
-      3. defender == LANDMINE        -> 工兵则 ATK_WINS；否则按 mine_kills_both:
-                                        True -> BOTH_DIE, False -> DEF_WINS
+      3. defender == LANDMINE        -> 工兵则 ATK_WINS；其他非炸弹棋子 DEF_WINS
       4. 否则比 rank：高者胜，相等 -> BOTH_DIE
 
     参数:
         attacker: 主动方棋子（必为可动子；调用方保证）。
         defender: 被攻击格上的棋子（必为对方真实棋子，非 EMPTY）。
-        mine_kills_both: 见 GameConfig.mine_kills_both。
+        mine_kills_both: 已弃用，仅为旧配置兼容保留；标准规则始终让地雷留存。
 
     返回:
         Combat 枚举。
@@ -168,7 +167,8 @@ def resolve(attacker: Piece, defender: Piece, *, mine_kills_both: bool = True) -
     if defender == Piece.LANDMINE:
         if attacker == Piece.ENGINEER:
             return Combat.ATK_WINS
-        return Combat.BOTH_DIE if mine_kills_both else Combat.DEF_WINS
+        _ = mine_kills_both
+        return Combat.DEF_WINS
 
     # 4. 普通比军衔（此时双方都是 ENGINEER..COMMANDER）
     ra, rd = RANK[attacker], RANK[defender]

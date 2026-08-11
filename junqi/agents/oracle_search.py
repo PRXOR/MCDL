@@ -127,6 +127,10 @@ class OracleSearchAgent(Agent):
         new.winner = env.winner
         new.last_move = env.last_move
         new._last_shaping = env._last_shaping
+        new._position_visits = dict(env._position_visits)
+        new._last_repetition_count = env._last_repetition_count
+        new._public_move_history = list(env._public_move_history)
+        new._no_combat_count = env._no_combat_count
         new.step(action)
         return new
 

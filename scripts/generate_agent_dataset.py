@@ -14,6 +14,7 @@ sys.path.insert(0, ".")
 
 from junqi.game.config import game_config_from_dict
 from junqi.game.env import JunqiEnv
+from junqi.game.pieces import Piece
 from junqi.train.sb3_env import make_sb3_opponent
 
 
@@ -33,6 +34,7 @@ def _empty_result() -> dict[str, np.ndarray]:
         "label_samples": np.zeros((0,), dtype=np.int16),
         "sample_weight": np.zeros((0,), dtype=np.float32),
         "skipped_unranked": np.zeros((1,), dtype=np.int32),
+        "filtered_unmatched": np.zeros((1,), dtype=np.int32),
     }
 
 
@@ -48,6 +50,8 @@ def _generate_chunk(
     top_k: int,
     score_mode: str,
     require_ranked_label: bool,
+    label_both_sides: bool,
+    required_revealed_opponent_piece: str | None,
 ) -> dict[str, np.ndarray]:
     cfg = game_config_from_dict(cfg_dict.get("game", {}))
     teacher = make_sb3_opponent(teacher_name, seed=seed + 11)
@@ -68,6 +72,12 @@ def _generate_chunk(
     label_samples: list[int] = []
     sample_weights: list[float] = []
     skipped_unranked = 0
+    filtered_unmatched = 0
+    required_piece = (
+        Piece[required_revealed_opponent_piece]
+        if required_revealed_opponent_piece is not None
+        else None
+    )
 
     for local_game in range(games):
         global_game = game_offset + local_game
@@ -85,8 +95,17 @@ def _generate_chunk(
                 env.winner = 1 - player
                 break
             acting = agents[player]
+            should_label = acting is teacher or label_both_sides
+            if should_label and required_piece is not None:
+                if env.board is None or not np.any(
+                    (env.board.owner == 1 - player)
+                    & env.board.revealed
+                    & (env.board.piece == int(required_piece))
+                ):
+                    filtered_unmatched += 1
+                    should_label = False
             ranked = None
-            if acting is teacher:
+            if should_label:
                 rank_actions = getattr(acting, "rank_actions", None)
                 if rank_actions is not None:
                     ranked = rank_actions(env, player, limit=top_k)
@@ -98,7 +117,7 @@ def _generate_chunk(
                     action = int(fallback_action(env, player))
                 else:
                     action = int(acting.act(env, player))
-            if acting is teacher and (max_samples is None or len(actions) < max_samples):
+            if should_label and (max_samples is None or len(actions) < max_samples):
                 if require_ranked_label and not ranked:
                     skipped_unranked += 1
                 else:
@@ -136,7 +155,12 @@ def _generate_chunk(
             break
 
     if not actions:
-        return _empty_result()
+        out = _empty_result()
+        out["skipped_unranked"] = np.asarray([skipped_unranked], dtype=np.int32)
+        out["filtered_unmatched"] = np.asarray(
+            [filtered_unmatched], dtype=np.int32
+        )
+        return out
     return {
         "obs": np.asarray(obs_rows, dtype=np.float32),
         "action_mask": np.asarray(mask_rows, dtype=np.float32),
@@ -152,25 +176,33 @@ def _generate_chunk(
         "label_samples": np.asarray(label_samples, dtype=np.int16),
         "sample_weight": np.asarray(sample_weights, dtype=np.float32),
         "skipped_unranked": np.asarray([skipped_unranked], dtype=np.int32),
+        "filtered_unmatched": np.asarray([filtered_unmatched], dtype=np.int32),
     }
 
 
 def _concat_chunks(chunks: list[dict[str, np.ndarray]], max_samples: int | None) -> dict[str, np.ndarray]:
     skipped = sum(int(chunk.get("skipped_unranked", np.zeros((1,), dtype=np.int32))[0]) for chunk in chunks)
+    filtered = sum(
+        int(chunk.get("filtered_unmatched", np.zeros((1,), dtype=np.int32))[0])
+        for chunk in chunks
+    )
     nonempty_chunks = [chunk for chunk in chunks if len(chunk["action"]) > 0]
     if not nonempty_chunks:
         out = _empty_result()
         out["skipped_unranked"] = np.asarray([skipped], dtype=np.int32)
+        out["filtered_unmatched"] = np.asarray([filtered], dtype=np.int32)
         return out
     chunks = nonempty_chunks
     if not chunks:
         return _empty_result()
     out = {key: np.concatenate([chunk[key] for chunk in chunks], axis=0) for key in chunks[0]}
     _ = out.pop("skipped_unranked", None)
+    _ = out.pop("filtered_unmatched", None)
     if max_samples is not None and len(out["action"]) > max_samples:
         for key in out:
             out[key] = out[key][:max_samples]
     out["skipped_unranked"] = np.asarray([skipped], dtype=np.int32)
+    out["filtered_unmatched"] = np.asarray([filtered], dtype=np.int32)
     return out
 
 
@@ -195,8 +227,20 @@ def main() -> None:
         action="store_true",
         help="mark generated labels as non-leaky, for teachers that only use observation-consistent beliefs",
     )
+    parser.add_argument(
+        "--label-both-sides",
+        action="store_true",
+        help="Record both sides when teacher and opponent specifications are identical",
+    )
+    parser.add_argument(
+        "--require-revealed-opponent-piece",
+        choices=[piece.name for piece in Piece if piece != Piece.EMPTY],
+        help="record only states where this enemy identity is publicly revealed",
+    )
     parser.add_argument("--out", default="runs/policy_dataset/scripted_teacher.npz")
     args = parser.parse_args()
+    if args.label_both_sides and args.teacher != args.opponent:
+        raise ValueError("--label-both-sides requires identical teacher and opponent")
 
     with open(args.config, "r", encoding="utf-8") as f:
         cfg_dict = yaml.safe_load(f)
@@ -215,6 +259,10 @@ def main() -> None:
                 top_k=args.top_k,
                 score_mode=args.score_mode,
                 require_ranked_label=args.require_ranked_label,
+                label_both_sides=args.label_both_sides,
+                required_revealed_opponent_piece=(
+                    args.require_revealed_opponent_piece
+                ),
             )
         ]
     else:
@@ -242,6 +290,10 @@ def main() -> None:
                         top_k=args.top_k,
                         score_mode=args.score_mode,
                         require_ranked_label=args.require_ranked_label,
+                        label_both_sides=args.label_both_sides,
+                        required_revealed_opponent_piece=(
+                            args.require_revealed_opponent_piece
+                        ),
                     )
                 )
                 offset += games
@@ -268,15 +320,22 @@ def main() -> None:
         label_samples=data["label_samples"].astype(np.int16),
         sample_weight=data["sample_weight"].astype(np.float32),
         skipped_unranked=data["skipped_unranked"].astype(np.int32),
+        filtered_unmatched=data["filtered_unmatched"].astype(np.int32),
         config_path=np.asarray(args.config),
         teacher_checkpoint=np.asarray(args.teacher),
         opponent=np.asarray(args.opponent),
+        label_both_sides=np.asarray(args.label_both_sides),
+        required_revealed_opponent_piece=np.asarray(
+            args.require_revealed_opponent_piece or ""
+        ),
     )
     print(
         f"saved={out} samples={n} skipped_unranked={int(data['skipped_unranked'][0])} "
+        f"filtered_unmatched={int(data['filtered_unmatched'][0])} "
         f"mean_sample_weight={float(data['sample_weight'].mean()) if n else 0.0:.3f} "
         f"games={args.games} workers={workers} top_k={args.top_k} "
-        f"score_mode={args.score_mode} teacher={args.teacher} opponent={args.opponent}",
+        f"score_mode={args.score_mode} label_both_sides={args.label_both_sides} "
+        f"teacher={args.teacher} opponent={args.opponent}",
         flush=True,
     )
 

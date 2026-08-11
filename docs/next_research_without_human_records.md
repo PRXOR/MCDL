@@ -1,5 +1,113 @@
 # Next Research Without Human Records
 
+> Superseding result (2026-07-15, information-set CFR): the new sampled CFR+ resolver merges
+> decisions by acting-player observation and legal mask across count-consistent chance roots. It
+> passes matching-pennies convergence, legal-action, and hidden-truth permutation tests. With a
+> two-ply, root-4/deeper-3 abstraction and a non-leaky recovered heuristic boundary it scored
+> 51/57/53 = 161 wins, 138 losses, and one draw against the corrected recovered benchmark. Its
+> score is 161.5/300 = 53.83%, with zero illegal actions; the decisive Wilson 95% interval is
+> [48.18%, 59.41%], so this passes the research point-estimate gate but is not deployment-level
+> evidence. A three-ply/deeper-2 variant reached only 52/100 at over twice the decision-node cost,
+> and the active neural leaf reached 49/100. Keep the two-ply heuristic CFR as the primary online
+> research teacher, not the GUI default.
+>
+> A 100-game CFR behavior shard retained 3,822 exact mixed-strategy targets with zero leakage and
+> zero duplicate game/move/player keys. Cumulative scratch distillation changed 94.4% of budgeted
+> supports and scored 32/100. Frozen-support forward-KL distillation passed its KL=0.001 contract
+> but scored 28/100. CFR-only training overfit (87.3% train versus 18.0% validation top1). Therefore
+> average-policy behavior cloning is closed at this data scale. Next expose per-information-set
+> CFR regrets and sampled ranges, train a range-conditioned advantage/value model with reservoir
+> replay, and use it inside iterative CFR candidate and boundary evaluation. Do not generate a
+> larger behavior-only shard or sweep distillation KL/temperature.
+
+> Superseding result (2026-07-14, public-belief re-solving): a tested ReBeL-style resolver now uses
+> common root truths, acting-player re-determinization, and batched four-ply leaves without hidden
+> truth leakage. The original convolutional leaf scored 145/300 (48.33%) against the corrected
+> recovered benchmark. Transformer, game-balanced recovered-outcome, and runtime-aligned sibling
+> ranking leaves scored only 44, 43, and 46 wins in their seed0 screens. A non-neural recovered
+> heuristic leaf reached only 49/100, below the convolutional screen of 52/100. Therefore fixed
+> top-4/horizon-4 leaf expansion is closed: do not scale these value datasets or sweep leaf scales.
+> Retain the resolver and counterfactual tooling, but the next method must improve the sequential
+> information-set policy or candidate/backup operator end to end. Gate v3 remains provisional and
+> the GUI default; no new checkpoint is promoted.
+
+> Superseding result (2026-07-14): sequential action-context FQI, on-policy binary meta-PPO, a
+> 3.40M spatial Transformer, expected-value recovered search, 20,940-state nine-sample vote
+> distillation, confidence-weighted hard votes, anchored ranked-vote DPO, and eagerness-aligned
+> retraining all failed the 300-game promotion gate. Best totals were 97, 92, 93, 81, and 100 wins
+> for the relevant standalone candidates versus the frozen backbone's 112. The DPO audit exposed
+> the decisive deployment mismatch: raw KL 0.000040 became exact 16-bin KL 0.0815 with 6.71%
+> support change. Static search labels and raw-policy trust regions are now closed directions.
+> Keep residual gate v3 and its original backbone unchanged. Next implement a public-belief
+> re-solving/search method with learned leaf values and one end-to-end deployment policy, following
+> ReBeL/Student-of-Games principles; do not return to determinization votes, label-temperature
+> sweeps, larger imitation networks, terminal-only PPO/GRPO, or binary treatment gates.
+
+> Superseding result (2026-07-12): the corrected joint-belief recovered-search teacher enforces
+> live/dead piece-count conservation and no longer falls back to true-board search. It drew 2/300
+> mirror games. Search distillation plus one on-policy DAgger iteration produced the active
+> `rnad_v4_minefix_value01_7179` candidate. It was retrained entirely from corrected-rule data,
+> drew 0/300 mirror games, and won 112/300 games against the teacher versus the previous candidate's
+> 75/300 under identical seeds and rules. A second cumulative DAgger iteration regressed; the next
+> sweep found no stronger depth/width/sample teacher and no static weighting improvement. The next
+> step is conservative outcome optimization against the fixed teacher with a policy anchor, while
+> preserving the 0/300 mirror gate; do not append more static labels.
+> See `docs/rnad_v4_experiment_log.md`.
+
+> Superseding result (2026-07-12, outcome-optimization sweep): anchored PPO, recovered-ranking DPO,
+> and policy-guided recovered search all failed the 100-game seed0 strength screen. The strongest
+> new point was only 45/100 for soft-prior hybrid search; no candidate replaced the active model.
+> Deployment threshold/bin transforms were also shown to be highly discontinuous: raw KL 0.00093
+> changed deployed support on 20.1% of states. The next experiment is paired long-horizon
+> counterfactual labeling: from one public belief state and common determinizations, compare the
+> student and teacher first actions by terminal rollout return. Train only on confidence-qualified
+> paired advantages. Do not run more terminal PPO, static top-k imitation, or root-prior sweeps.
+
+> Superseding result (2026-07-12, paired counterfactual sweep): the long-horizon generator was
+> implemented and produced 126 strict top_k4 preferences. DPO reached 36 wins at seed0 but only
+> 107/300 overall versus the active model's 112/300. A 15-sample sequential confirmation audit
+> rejected 65.1% of labels that had passed the initial five-sample screen. Full-network DPO,
+> policy-head-only updates, mirror augmentation, late-state oversampling, and confirmed-row replay
+> all failed. Next build a separate ensemble residual gate over frozen active/teacher candidates;
+> fail closed to active unless the gate is confident. Do not modify the active policy with the
+> current sparse pair dataset.
+
+> Superseding result (2026-07-13, residual-gate bootstrap): the frozen-policy ensemble gate was
+> implemented and reached 43/31/36 = 110/300 wins with only 5.3%-6.6% teacher overrides, two wins
+> below the active policy. A complete online bootstrap iteration generated 13 new 15-sample labels
+> from gate trajectories and trained gate v2, which scored 35/100 at seed0. The mechanism is viable,
+> but calibration on one 25-row validation split overfit badly. Next implement game-level K-fold
+> out-of-fold calibration and seed-diverse gate-policy replay; do not tune thresholds on gameplay.
+
+> Superseding result (2026-07-13, OOF gate promotion): five-fold game-level OOF calibration produced
+> residual gate v3. It won 45/35/38 = 118/300 against the corrected teacher versus the standalone
+> backbone's 112/300, then passed gate-vs-gate mirror at 0/300 draws with zero illegal actions.
+> Gate v3 is now the GUI default. Next distill only gate-approved interventions into a standalone
+> actor and require it to independently pass the same 300-game strength and draw gates before
+> resuming R-NaD self-play.
+
+> Follow-up (2026-07-13, first distillation audit): 400-game intervention DPO scored 108/300 and
+> exact gate-behavior distillation scored 99/300 versus the standalone backbone's 112/300. Both had
+> zero draws but failed strength promotion; policy-head-only also failed seed0. The active gate is
+> unchanged. The current experiment expands to 1600 gate-policy games and batch 512 so update count
+> stays comparable while state/layout coverage and gradient variance improve.
+
+> Follow-up (2026-07-13, scaled distillation and sequence RL): 1600-game exact behavior
+> distillation scored at best 100/300, still below the 112/300 backbone. Full terminal gate-rollout
+> R-NaD also failed: a default update scored 33/100, a low-LR update 26/100, and an average of four
+> independent balanced replicas 24/100 at seed0. Static gate imitation and symmetric gate-mirror
+> terminal RL are now rejected. Next freeze the backbone and train a separately initialized
+> nonlinear residual policy adapter; retain gate v3 as the active algorithm and benchmark.
+
+> Follow-up (2026-07-13, residual adapter): a zero-initialized nonlinear h64/b2 adapter kept the
+> backbone frozen and matched it exactly before training. At validation KL 0.000178 it scored only
+> 32/100 against the corrected teacher. This rules out insufficient standalone adapter capacity as
+> the main explanation. Stop static gate-behavior cloning. Future work needs sequence-level labels
+> aligned to the teacher benchmark, broader league/exploitability objectives, or real expert games.
+
+> Superseding decision (2026-07-10): all earlier references to a current/best/default neural model
+> are historical. This condition was satisfied on 2026-07-12 by the candidate above.
+
 Date: 2026-07-03
 
 ## Current Facts
@@ -864,3 +972,168 @@ Readout:
   action-level constraint: collect deterministic cycle states, identify actions that recreate
   recent positions, rank belief-consistent recovered alternatives above them, and train the top-1
   ordering directly with a KL anchor. Keep v57 as the default model.
+
+## R-NaD V4 Update: Retire Terminal-Only GRPO
+
+Grouped common-layout policy optimization is now implemented with exact deployment behavior,
+trajectory-balanced advantages, one synchronous optimizer step, recoverable rollout shards, and
+trust-region backtracking. It still failed the promotion protocol:
+
+```text
+64 groups x 4:  38/41/30 = 109/300, 0 draws
+128 groups x 4: 35/40/29 = 104/300, 0 draws
+value-control:  35/40/29 = 104/300, 0 draws
+standalone:     34/41/37 = 112/300, 0 draws
+OOF gate v3:    45/35/38 = 118/300, 0 draws
+```
+
+The larger shard contained 512 games and 84 informative mixed-outcome groups. Therefore this is not
+a five-game screen, minibatch-update bug, simple optimizer issue, or small-layout diagnostic. A
+cross-fitted critic explained only 4.69% of held-out outcomes, and head-only warmup peaked at 5.52%,
+so broadcasting terminal return or subtracting the current value estimate cannot identify which
+tactical decision caused the result.
+
+Next research unit: build a separate belief-consistent action-value dataset before touching the
+actor again. At selected on-policy disagreements, reuse common hidden-piece determinizations and
+identical recovered continuations for the deployed action and a small candidate set. Store every
+paired utility difference and uncertainty, not only hard accepted labels. Train and OOF-validate a
+separate action-value/ranking model; require positive held-out pairwise calibration and successful
+gate-only evaluation before its advantages may update the standalone policy. This preserves
+recovered search as the main learning object while avoiding full-policy imitation and terminal-only
+credit. Genuine human expert records can enter the same state-action value schema later.
+
+## Action-Value Audit Result
+
+The soft action-value schema, five-fold OOF ranking model, strict fifteen-sample filtering, and a
+deployment-matched continuation are now implemented and tested. None produced a promotable gate:
+
+```text
+soft 5-sample gate:            31/100 seed0
+soft 15-sample gate:           36/100 seed0
+strict confirmed-12 gate:      35/100 seed0
+deployment-matched Q gate:     32/100 seed0
+active gate v3:                45/100 seed0
+```
+
+The deployment-matched mode is important negative evidence: after the root action, the frozen model
+continues against the formal recovered belief teacher, so it removes the old full-information
+recovered-vs-recovered continuation mismatch. Its failure means root-only paired return is still too
+high variance and too distribution-specific to supervise a global gate or actor.
+
+A new alternating direct cross-play protocol also found active gate v3 tied with its own backbone:
+148 wins versus 152 over 300 games, no draws, with a Wilson 95% score interval of 43.72%-54.96%.
+The GUI default stays unchanged for continuity, but the six-win recovered benchmark point advantage
+is not statistically sufficient for a new promotion standard.
+
+Next algorithmic direction: stop branching whole games from isolated root actions. Collect complete
+frozen-model-versus-recovered trajectories with exact deployment probabilities and fold opponent
+turns into model-to-model transitions. Train a separate information-state Q/V critic with offline
+IQL-style expectile value regression and conservative action support, then permit only
+advantage-weighted actor updates inside the logged deployment support. This uses actual matchup
+returns, avoids counterfactual continuation variance, and remains a single recovered learning
+object. Require held-out trajectory calibration plus the draw, recovered, and direct-crossplay gates
+before promotion.
+
+## Deployment-Exact Update And Next Mainline
+
+The exact runtime audit changed the baseline result without changing weights:
+
+```text
+continuous 82/300 < thresholded 87/300 < discrete 112/300 < budgeted 118/300
+```
+
+Budgeted deployment chooses support with the production 16-bin transform and preserves raw
+probability ratios inside it. It ties residual gate v3 against recovered search, but direct
+budgeted-versus-discrete cross-play was only 155/145 with Wilson lower bound 46.03%, so neither the
+GUI default nor the promotion registry changes.
+
+Frozen-support optimization removed the old discrete-boundary failure. Ranked-vote DPO, randomized
+treatment IQL/AWR, conservative support selection, trajectory DPO, and grouped GRPO all passed exact
+support gates and still failed seed0. The strongest screens were ties at 40/100; the only update
+large enough to visibly alter behavior scored 31/100. Fixed recovered best response is therefore
+closed as the actor mainline, not merely awaiting another optimizer sweep.
+
+A cross-device audit found that CPU collection and GPU replay could disagree on rare 16-bin support
+boundaries. Rollouts now store the actual canonical support mask. An identical behavior checkpoint
+replayed across devices has KL 3.17e-7, zero clips, and zero support changes. All future policy
+optimization datasets must store this field; old rollouts without it are legacy diagnostics only.
+
+The next implementation is deployment-matched regularized self-play, warm-started from the current
+belief-v4 backbone:
+
+1. Extend `RNADTrajectory` with the sampled deployment support and validate action membership.
+2. During an outer R-NaD iteration, use the frozen regularization policy to choose support; current
+   policy mass is normalized inside that support for both players.
+3. Derive source and conditional-destination policies from the same anchored joint distribution for
+   behavior propensities, target/reference probabilities, regularized rewards, V-trace ratios, and
+   NeuRD targets. Raw factorized softmax must not remain hidden in any one of those paths.
+4. Preserve the support mask through decisive-suffix replay and reference transitions. A support
+   refresh occurs only when the outer regularization policy advances.
+5. Add CPU/GPU propensity identity tests and an unchanged-policy KL ceiling of 1e-6 before full
+   training. Then run bilateral self-play promotion gates before the recovered benchmark.
+
+Recovered search remains the primary external teacher and hard benchmark. It can label tactical
+audits and measure exploitability, but it should no longer define every actor update; repeated local
+best responses have consistently reduced cross-seed and direct-play strength.
+
+## Update: Close Warm-Start R-NaD And Static Support Reordering
+
+The deployment-exact warm-start experiment is complete. Five on-policy R-NaD updates were stable
+but scored 31/23/26/33/35 out of 100 against the fixed recovered benchmark. Exact gradient
+attribution and a controlled 128-game batch showed that both the actor and shared critic contribute
+to policy drift, but neither removing the critic nor reducing actor variance produces an
+improvement. The best large-batch screen was 36/100.
+
+Dense recovered values also failed to transfer. A new 100-game dataset evaluates every public root
+action on the same three count-consistent determinizations and retains top-16 rankings. It supplies
+far denser within-support comparisons than nine-sample voting, yet anchored DPO scored 33/100. A
+frozen-backbone support reranker then isolated the update to roughly four production candidates per
+state. Held-out pair accuracy reached about 66% for both dense expected-value and standard-vote
+labels, with validation KL fixed at 0.001. Gameplay was 27/100 and 36/100 respectively.
+
+This closes three explanations: global representation drift, discrete support changes, and sparse
+top-action labels. The remaining problem is strategic target validity. Expected-value and standard
+vote search agree on only 54.49% of independent within-support pairs when weighted uniformly, and
+confident disagreements are costly over a full game.
+
+Next research contract:
+
+1. Do not generate a larger shard or tune another actor/reranker on these static labels.
+2. Build a genuine public-belief subgame solver with information-set regret matching. Sampled
+   determinizations must share public histories, while actions remain functions of each player's
+   information state rather than sampled truth.
+3. Treat the solver as an online candidate first. It must beat the formal recovered teacher over
+   100 games at seed0, then pass 300 games, before it can generate any student labels.
+4. Use a fixed action abstraction and leaf boundary for the first test. Report solver convergence,
+   range consistency, illegal actions, draw rate, and sensitivity to hidden-truth permutations.
+5. Keep the current residual gate v3 GUI default and the budgeted backbone as the standalone
+   comparison until a candidate passes the full promotion contract.
+
+## Update: Replace Final CFR+ Regret With Traversal-Time Deep CFR Targets
+
+The first amortized public-belief CFR cycle is complete. Exporting all unique tree information sets
+raised supervision density by 8.35x, and a wider K8/K6 pool raised it by 15.12x. Role-specific
+rankers passed held-out pair gates, but all four 100-game deployments failed the seed0 expansion
+threshold: root prior 52/46/2, all-information-set prior 53/45/2, wide role compression 49/51/0,
+and a conservative one-slot response residual 48/52/0.
+
+The next unit must change the learning target rather than tune deployment mixtures:
+
+1. Instrument synchronous CFR traversal to emit each iteration's counterfactual action regret
+   before the CFR+ clamp, together with traverser role, iteration weight, opponent/chance reach,
+   information-set observation, legal mask, and fixed proposal actions.
+2. Use external-sampling traversals so the reservoir distribution matches Deep CFR rather than
+   exhaustively duplicating every branch. Keep separate root-player and opponent advantage models;
+   this is role separation inside one solver, not conflicting teachers.
+3. Train on signed instantaneous regrets with reservoir sampling and iteration weighting. Evaluate
+   regret sign/order and regret-matching policy KL on held-out complete games. Do not regress final
+   cumulative CFR+ state again.
+4. At inference, score only a recovered-labelled proposal pool and obtain the policy by regret
+   matching. Require proposal recall and policy KL gates before any gameplay evaluation.
+5. Run the fixed 100-game seed0 recovered screen, then seeds 50/100 only at 55/100 or better. Keep
+   draw rate below 30%, illegal actions at zero, and residual gate v3 as the GUI default until full
+   promotion.
+
+The current all-information-set and wide-pool checkpoints remain rejected diagnostics. Their main
+value is the verified non-leaky data contract and the evidence that offline cumulative-regret
+ranking is not a sufficient proxy for online re-solving strength.

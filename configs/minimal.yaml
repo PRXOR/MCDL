@@ -7,7 +7,7 @@ game:
   width: 5                 # 棋盘列数
   setup_rows: 1            # 每方后方布局区占用的行数（行 0 与 H-1）
   max_moves: 120           # 超过判和（reward 0）
-  mine_kills_both: true    # rank-only minimal 不使用地雷；此项仅为完整军棋扩展保留
+  mine_kills_both: false   # 已弃用兼容字段；标准规则下普通棋子撞地雷时地雷留存
 
   # reward shaping：缓解稀疏奖励 + 高平局率。终局 ±1 仍主导，材料增量按比例很小。
   shaping: true            # 启用吃子奖励/被吃惩罚（材料价值见 pieces.MATERIAL_VALUE）

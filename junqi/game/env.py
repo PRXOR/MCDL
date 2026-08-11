@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+import copy
+
 import numpy as np
 
 from . import encoding
@@ -76,6 +78,8 @@ class JunqiEnv:
         self._last_shaping: tuple[float, float] = (0.0, 0.0)
         self._position_visits: dict[bytes, int] = {}
         self._last_repetition_count: int = 0
+        self._public_move_history: list[encoding.PublicMove] = []
+        self._no_combat_count: int = 0
 
     # ---------------------------------------------------------------- 生命周期
 
@@ -91,7 +95,26 @@ class JunqiEnv:
         self._last_shaping = (0.0, 0.0)
         self._position_visits = {self._position_key(): 1}
         self._last_repetition_count = 0
+        self._public_move_history = []
+        self._no_combat_count = 0
         return self.observe(), self._info()
+
+    def clone(self) -> "JunqiEnv":
+        """Return an exact independent copy suitable for search or curriculum starts."""
+        cloned = JunqiEnv(self.cfg)
+        cloned.board = None if self.board is None else self.board.clone()
+        cloned.current_player = self.current_player
+        cloned.move_count = self.move_count
+        cloned.done = self.done
+        cloned.winner = self.winner
+        cloned.last_move = self.last_move
+        cloned._last_shaping = self._last_shaping
+        cloned._position_visits = self._position_visits.copy()
+        cloned._last_repetition_count = self._last_repetition_count
+        cloned._public_move_history = list(self._public_move_history)
+        cloned._no_combat_count = self._no_combat_count
+        cloned._rng.bit_generator.state = copy.deepcopy(self._rng.bit_generator.state)
+        return cloned
 
     def step(self, action: int) -> tuple[np.ndarray, float, bool, dict]:
         """执行 current_player 的动作。返回 (obs_for_next, reward, done, info)。
@@ -109,6 +132,14 @@ class JunqiEnv:
         result = self.board.apply_action(action, mover)
         self.last_move = result
         self.move_count += 1
+        self._public_move_history.append(
+            (mover, result.from_rc, result.to_rc, result.combat is not None)
+        )
+        if len(self._public_move_history) > encoding.PUBLIC_MOVE_HISTORY_LENGTH:
+            del self._public_move_history[:-encoding.PUBLIC_MOVE_HISTORY_LENGTH]
+        self._no_combat_count = (
+            0 if result.combat is not None else self._no_combat_count + 1
+        )
 
         # 材料 shaping 增量（对双方），加上对行动方的每步惩罚。
         s0, s1 = shaping_delta(result, self.cfg)
@@ -136,6 +167,13 @@ class JunqiEnv:
                 self.done = True
                 self.winner = mover
                 reward = 1.0
+            elif (
+                self.cfg.max_no_combat_moves is not None
+                and self._no_combat_count >= self.cfg.max_no_combat_moves
+            ):
+                self.done = True
+                self.winner = None
+                reward = self.cfg.draw_penalty
             elif self.move_count >= self.cfg.max_moves:
                 # 终局判定 ③：步数耗尽判和
                 self.done = True
@@ -145,11 +183,11 @@ class JunqiEnv:
         self._last_repetition_count = 0
         if not self.done:
             self.current_player = 1 - mover
-            if self.cfg.shaping and self.cfg.repetition_penalty:
-                key = self._position_key()
-                self._last_repetition_count = self._position_visits.get(key, 0)
-                self._position_visits[key] = self._last_repetition_count + 1
-                if self._last_repetition_count:
+            key = self._position_key()
+            self._last_repetition_count = self._position_visits.get(key, 0)
+            self._position_visits[key] = self._last_repetition_count + 1
+            if self._last_repetition_count:
+                if self.cfg.shaping and self.cfg.repetition_penalty:
                     if mover == 0:
                         s0 -= self.cfg.repetition_penalty
                     else:
@@ -164,7 +202,13 @@ class JunqiEnv:
         assert self.board is not None
         viewer = self.current_player if player is None else player
         return encoding.encode_flat(
-            self.board, viewer, self.current_player, self.move_count
+            self.board,
+            viewer,
+            self.current_player,
+            self.move_count,
+            move_history=self._public_move_history,
+            no_combat_count=self._no_combat_count,
+            repetition_count=self._last_repetition_count,
         )
 
     def legal_actions(self, player: int | None = None) -> list[int]:
@@ -176,6 +220,23 @@ class JunqiEnv:
         assert self.board is not None
         who = self.current_player if player is None else player
         return encoding.legal_action_mask(self.board, who)
+
+    def factorized_legal_mask(self, player: int | None = None) -> np.ndarray:
+        assert self.board is not None
+        who = self.current_player if player is None else player
+        return encoding.factorized_action_mask(self.board, who)
+
+    def legal_source_mask(self, player: int | None = None) -> np.ndarray:
+        assert self.board is not None
+        who = self.current_player if player is None else player
+        return encoding.legal_source_mask(self.board, who)
+
+    def legal_destination_mask(
+        self, source_cell: int | None = None, player: int | None = None
+    ) -> np.ndarray:
+        assert self.board is not None
+        who = self.current_player if player is None else player
+        return encoding.legal_destination_mask(self.board, who, source_cell)
 
     # ---------------------------------------------------------------- 杂项
 
@@ -208,4 +269,5 @@ class JunqiEnv:
             "last_move": self.last_move,
             "shaping": self._last_shaping,  # (对玩家0, 对玩家1) 的本步 shaping 增量
             "repetition_count": self._last_repetition_count,
+            "no_combat_count": self._no_combat_count,
         }

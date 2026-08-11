@@ -24,9 +24,11 @@ import yaml
 sys.path.insert(0, ".")
 
 from junqi.agents.base import Agent
+from junqi.agents.deployment_policy import DeploymentPolicyAgent
 from junqi.agents.heuristic_agent import HeuristicAgent
 from junqi.agents.ppo import PPOAgent, PPOGreedyAgent, PPOStochasticAgent
 from junqi.agents.random_agent import RandomAgent
+from junqi.agents.recovered_search import RecoveredSearchAgent
 from junqi.game.board import (
     DIRECTIONS,
     NUM_DIRS,
@@ -40,12 +42,28 @@ from junqi.game.config import game_config_from_dict
 from junqi.game.env import JunqiEnv
 from junqi.game.pieces import CN_NAME, Piece
 from junqi.train.rllib_mask import register_action_mask_model
+from junqi.agents.rnad_network import RNaDProbabilityProvider
+from junqi.agents.residual_gate import (
+    ResidualGateAgent,
+    load_residual_gate_checkpoint,
+)
+from junqi.train.rnad_learner import load_rnad_network_checkpoint
+from junqi.train.sb3_env import make_sb3_opponent
 from scripts.eval_rllib_policy import RLlibAgentAdapter, make_env_creator
 
 
 def load_config(path: str) -> dict:
     with open(path, "r", encoding="utf-8") as f:
         return yaml.safe_load(f)
+
+
+def spawn_game_seeds(
+    sequence: np.random.SeedSequence,
+) -> tuple[int, int, int]:
+    """Return reproducible, per-game seeds for layout and both agents."""
+    child = sequence.spawn(1)[0]
+    values = child.generate_state(3, dtype=np.uint32)
+    return tuple(int(value) for value in values)
 
 
 class HumanAgent(Agent):
@@ -62,6 +80,8 @@ class AgentManager:
         self._ray = None
         self._rllib_algos: list = []
         self._rllib_cache: dict[str, object] = {}
+        self._rnad_cache: dict[str, RNaDProbabilityProvider] = {}
+        self._residual_cache: dict[str, tuple] = {}
 
     def close(self) -> None:
         for algo in self._rllib_algos:
@@ -71,6 +91,8 @@ class AgentManager:
                 pass
         self._rllib_algos.clear()
         self._rllib_cache.clear()
+        self._rnad_cache.clear()
+        self._residual_cache.clear()
         if self._ray is not None:
             try:
                 self._ray.shutdown()
@@ -98,6 +120,28 @@ class AgentManager:
         self._rllib_cache[key] = algo
         return algo
 
+    def _get_or_create_rnad(
+        self, checkpoint: str, env: JunqiEnv
+    ) -> RNaDProbabilityProvider:
+        key = str(Path(checkpoint).resolve())
+        if key not in self._rnad_cache:
+            network = load_rnad_network_checkpoint(key, env.cfg, device="cpu")
+            self._rnad_cache[key] = RNaDProbabilityProvider(
+                network, env.cfg, device="cpu"
+            )
+        return self._rnad_cache[key]
+
+    def _get_or_create_residual(self, checkpoint: str, env: JunqiEnv):
+        key = str(Path(checkpoint).resolve())
+        if key not in self._residual_cache:
+            gate, metadata = load_residual_gate_checkpoint(key, device="cpu")
+            active_checkpoint = str(Path(metadata["active_checkpoint"]).resolve())
+            network = load_rnad_network_checkpoint(
+                active_checkpoint, env.cfg, device="cpu"
+            )
+            self._residual_cache[key] = (network, gate)
+        return self._residual_cache[key]
+
     # -- public --------------------------------------------------------------
 
     def make_agent(self, kind: str, env: JunqiEnv, *, checkpoint: str, seed: int) -> Agent:
@@ -107,6 +151,45 @@ class AgentManager:
             return RandomAgent(seed=seed)
         if kind == "Heuristic":
             return HeuristicAgent(seed=seed)
+        if kind == "Recovered Search":
+            return RecoveredSearchAgent(
+                depth=1,
+                top_k=4,
+                time_limit_ms=0,
+                tt_size=50_000,
+                tie_break="first",
+                seed=seed,
+            )
+        if kind == "R-NaD Deployment":
+            if not checkpoint:
+                raise ValueError("R-NaD Deployment requires a checkpoint path")
+            return DeploymentPolicyAgent(
+                self._get_or_create_rnad(checkpoint, env),
+                threshold=0.03,
+                bins=16,
+                eagerness_alpha=2.0,
+                seed=seed,
+            )
+        if kind == "OOF Residual Gate":
+            if not checkpoint:
+                raise ValueError("OOF Residual Gate requires a gate checkpoint")
+            network, gate = self._get_or_create_residual(checkpoint, env)
+            teacher = make_sb3_opponent(
+                "recovered_belief_search:depth=1,top_k=4,samples=3,"
+                "min_agreement=0.67,min_margin=0.34,time_limit_ms=0,"
+                "tt_size=50000",
+                seed=seed + 17,
+            )
+            return ResidualGateAgent(
+                network,
+                env.cfg,
+                teacher,
+                gate,
+                threshold=0.03,
+                bins=16,
+                eagerness_alpha=2.0,
+                seed=seed,
+            )
         if kind == "PPO LowTemp":
             if not checkpoint:
                 raise ValueError("PPO LowTemp requires a checkpoint path")
@@ -145,6 +228,9 @@ class JunqiGUI:
         "Human",
         "Random",
         "Heuristic",
+        "Recovered Search",
+        "R-NaD Deployment",
+        "OOF Residual Gate",
         "PPO LowTemp",
         "PPO Greedy",
         "RLlib Masked Explore",
@@ -176,17 +262,26 @@ class JunqiGUI:
     PIECE_FONT = ("SimHei", 11, "bold")
     ARROW_FONT = ("SimHei", 9)
 
-    DEFAULT_CONFIG = "configs/junqi_full_belief_v3.yaml"
-    DEFAULT_AGENT_TYPE = "RLlib Masked Deterministic"
-    DEFAULT_CKPT = "runs/retrain_v57_v54_recoveredsearch_lr1e6_ent0_seed570"
+    DEFAULT_CONFIG = "configs/junqi_full_belief_v4_rnad.yaml"
+    DEFAULT_P0_AGENT_TYPE = "Human"
+    DEFAULT_P1_AGENT_TYPE = "OOF Residual Gate"
+    DEFAULT_CKPT = "runs/rnad_v4_residual_gate_v3_oof5_seed864/gate.pt"
 
-    def __init__(self, root: tk.Tk, *, config_path: str) -> None:
+    def __init__(
+        self,
+        root: tk.Tk,
+        *,
+        config_path: str,
+        seed: int | None = None,
+    ) -> None:
         self.root = root
         self.root.title("军棋 Junqi Arena")
         self.config_path = tk.StringVar(value=config_path)
+        self._game_seed_sequence = np.random.SeedSequence(seed)
+        self.game_seed: int | None = None
 
-        self.p0_kind = tk.StringVar(value=self.DEFAULT_AGENT_TYPE)
-        self.p1_kind = tk.StringVar(value=self.DEFAULT_AGENT_TYPE)
+        self.p0_kind = tk.StringVar(value=self.DEFAULT_P0_AGENT_TYPE)
+        self.p1_kind = tk.StringVar(value=self.DEFAULT_P1_AGENT_TYPE)
         self.p0_ckpt = tk.StringVar(value=self.DEFAULT_CKPT)
         self.p1_ckpt = tk.StringVar(value=self.DEFAULT_CKPT)
 
@@ -272,10 +367,24 @@ class JunqiGUI:
             cfg_dict = load_config(self.config_path.get())
             game_cfg = game_config_from_dict(cfg_dict.get("game", {}))
             self.env = JunqiEnv(game_cfg)
-            self.env.reset(seed=0)
+            layout_seed, p0_seed, p1_seed = spawn_game_seeds(
+                self._game_seed_sequence
+            )
+            self.env.reset(seed=layout_seed)
+            self.game_seed = layout_seed
             self.agents = {
-                0: self.manager.make_agent(self.p0_kind.get(), self.env, checkpoint=self.p0_ckpt.get(), seed=101),
-                1: self.manager.make_agent(self.p1_kind.get(), self.env, checkpoint=self.p1_ckpt.get(), seed=202),
+                0: self.manager.make_agent(
+                    self.p0_kind.get(),
+                    self.env,
+                    checkpoint=self.p0_ckpt.get(),
+                    seed=p0_seed,
+                ),
+                1: self.manager.make_agent(
+                    self.p1_kind.get(),
+                    self.env,
+                    checkpoint=self.p1_ckpt.get(),
+                    seed=p1_seed,
+                ),
             }
             self.selected = None
             self.last_move_path = None
@@ -542,9 +651,15 @@ class JunqiGUI:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Junqi GUI play/watch tool")
     parser.add_argument("--config", default=JunqiGUI.DEFAULT_CONFIG)
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="optional seed for replaying the same sequence of games",
+    )
     args = parser.parse_args()
     root = tk.Tk()
-    JunqiGUI(root, config_path=args.config)
+    JunqiGUI(root, config_path=args.config, seed=args.seed)
     root.mainloop()
 
 

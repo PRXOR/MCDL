@@ -5,7 +5,11 @@ from __future__ import annotations
 import numpy as np
 
 from ..agents.base import Agent
-from ..agents.belief_search import BeliefConsistentSearchAgent, RecoveredBeliefSearchAgent
+from ..agents.belief_search import (
+    BeliefConsistentSearchAgent,
+    ExpectedValueRecoveredBeliefSearchAgent,
+    RecoveredBeliefSearchAgent,
+)
 from ..agents.heuristic_agent import HeuristicAgent
 from ..agents.oracle_expert import OracleExpertAgent
 from ..agents.oracle_search import OracleSearchAgent
@@ -178,6 +182,54 @@ def _parse_recovered_belief_search_name(name: str) -> dict | None:
     return options
 
 
+def _parse_recovered_belief_expected_search_name(name: str) -> dict | None:
+    prefix = "recovered_belief_expected_search"
+    if name != prefix and not name.startswith(prefix + ":"):
+        return None
+    options = {
+        "depth": 1,
+        "top_k": 4,
+        "samples": 3,
+        "min_agreement": 0.0,
+        "min_margin": -1.0,
+        "time_limit_ms": 0,
+        "tt_size": 50_000,
+        "risk_penalty": 0.0,
+    }
+    suffix = name[len(prefix):]
+    if not suffix:
+        return options
+    for part in suffix[1:].split(","):
+        if not part:
+            continue
+        key, sep, value = part.partition("=")
+        if not sep:
+            raise ValueError(
+                f"invalid recovered_belief_expected_search option: {part!r}"
+            )
+        if key == "depth":
+            options["depth"] = int(value)
+        elif key in {"top_k", "top-k"}:
+            options["top_k"] = int(value)
+        elif key == "samples":
+            options["samples"] = int(value)
+        elif key in {"min_agreement", "min-agreement"}:
+            options["min_agreement"] = float(value)
+        elif key in {"min_margin", "min-margin"}:
+            options["min_margin"] = float(value)
+        elif key in {"time_limit_ms", "time-limit-ms"}:
+            options["time_limit_ms"] = int(value)
+        elif key in {"tt_size", "tt-size"}:
+            options["tt_size"] = int(value)
+        elif key in {"risk_penalty", "risk-penalty"}:
+            options["risk_penalty"] = float(value)
+        else:
+            raise ValueError(
+                f"unknown recovered_belief_expected_search option: {key!r}"
+            )
+    return options
+
+
 def make_fixed_opponent(name: str, *, seed: int) -> Agent:
     if name == "random":
         return RandomAgent(seed=seed)
@@ -195,6 +247,11 @@ def make_fixed_opponent(name: str, *, seed: int) -> Agent:
     parsed_recovered_search = _parse_recovered_search_name(name)
     if parsed_recovered_search is not None:
         return RecoveredSearchAgent(**parsed_recovered_search, seed=seed)
+    parsed_recovered_expected = _parse_recovered_belief_expected_search_name(name)
+    if parsed_recovered_expected is not None:
+        return ExpectedValueRecoveredBeliefSearchAgent(
+            **parsed_recovered_expected, seed=seed
+        )
     parsed_recovered_belief_search = _parse_recovered_belief_search_name(name)
     if parsed_recovered_belief_search is not None:
         return RecoveredBeliefSearchAgent(**parsed_recovered_belief_search, seed=seed)

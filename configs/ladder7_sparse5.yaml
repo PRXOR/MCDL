@@ -6,7 +6,7 @@ game:
   width: 6
   setup_rows: 2
   max_moves: 150
-  mine_kills_both: true
+  mine_kills_both: false
   shaping: true
   shaping_scale: 0.1
   step_penalty: 0.001

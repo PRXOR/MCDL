@@ -84,8 +84,24 @@ class RecoveredSearchAgent(Agent):
             raise ValueError("player must be 0 or 1")
         return float(self._evaluate(env, player))
 
-    def rank_actions(self, env: JunqiEnv, player: int, *, limit: int | None = None) -> list[tuple[float, int]]:
-        moves = env.legal_actions(player)
+    def rank_actions(
+        self,
+        env: JunqiEnv,
+        player: int,
+        *,
+        limit: int | None = None,
+        root_action_scores: dict[int, float] | None = None,
+        root_actions: list[int] | None = None,
+    ) -> list[tuple[float, int]]:
+        legal = env.legal_actions(player)
+        if root_actions is None:
+            moves = legal
+        else:
+            legal_set = set(legal)
+            moves = list(dict.fromkeys(int(action) for action in root_actions))
+            invalid = [action for action in moves if action not in legal_set]
+            if invalid:
+                raise ValueError(f"root_actions contains illegal actions: {invalid[:3]}")
         if not moves:
             return []
         self._tt = {}
@@ -98,7 +114,15 @@ class RecoveredSearchAgent(Agent):
         for depth in range(1, max_depth + 1):
             if self._timed_out():
                 break
-            scored = self._rank_at_depth(env, player, moves, depth, limit=limit)
+            scored = self._rank_at_depth(
+                env,
+                player,
+                moves,
+                depth,
+                limit=limit,
+                root_action_scores=root_action_scores,
+                preserve_root_actions=root_actions is not None,
+            )
             if scored:
                 last_completed = scored
             if self._decisive(scored):
@@ -113,8 +137,17 @@ class RecoveredSearchAgent(Agent):
         depth: int,
         *,
         limit: int | None,
+        root_action_scores: dict[int, float] | None,
+        preserve_root_actions: bool,
     ) -> list[tuple[float, int]]:
-        ordered = self._ordered_actions(env, root_player, moves, tt_action=None)
+        ordered = self._ordered_actions(
+            env,
+            root_player,
+            moves,
+            tt_action=None,
+            extra_scores=root_action_scores,
+            apply_top_k=not preserve_root_actions,
+        )
         if limit is not None and limit > 0:
             ordered = ordered[:limit]
         scored: list[tuple[float, int]] = []
@@ -217,17 +250,21 @@ class RecoveredSearchAgent(Agent):
         moves: list[int],
         *,
         tt_action: int | None,
+        extra_scores: dict[int, float] | None = None,
+        apply_top_k: bool = True,
     ) -> list[int]:
         oracle_scores = {action: score for score, action in self._oracle.score_actions(env, player)}
         scored = []
         for action in moves:
             bonus = self._move_order_bonus(env, player, action)
+            if extra_scores is not None:
+                bonus += float(extra_scores.get(action, 0.0))
             if tt_action is not None and action == tt_action:
                 bonus += 1_000_000.0
             scored.append((oracle_scores.get(action, 0.0) + bonus, action))
         scored.sort(key=lambda item: item[0], reverse=True)
         ordered = [action for _, action in scored]
-        if self.top_k > 0:
+        if apply_top_k and self.top_k > 0:
             return ordered[: self.top_k]
         return ordered
 
@@ -263,6 +300,10 @@ class RecoveredSearchAgent(Agent):
         new.winner = env.winner
         new.last_move = env.last_move
         new._last_shaping = env._last_shaping
+        new._position_visits = dict(env._position_visits)
+        new._last_repetition_count = env._last_repetition_count
+        new._public_move_history = list(env._public_move_history)
+        new._no_combat_count = env._no_combat_count
         new.step(action)
         return new
 

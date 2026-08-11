@@ -1,0 +1,59 @@
+# Belief-v5 R-NaD: corrected non-overlapping revealed-piece observation schema.
+
+game:
+  name: junqi_full_belief_v5_rnad
+  board_type: junqi
+  height: 12
+  width: 5
+  setup_rows: 6
+  max_moves: 400
+  max_no_combat_moves: 100
+  mine_kills_both: false
+  belief_version: 5
+  shaping: false
+  draw_penalty: 0.0
+
+  pieces:
+    FLAG: 1
+    LANDMINE: 3
+    BOMB: 2
+    ENGINEER: 3
+    PLATOON: 3
+    COMPANY: 3
+    BATTALION: 2
+    REGIMENT: 2
+    BRIGADE: 2
+    DIVISION: 2
+    CORPS: 1
+    COMMANDER: 1
+
+rnad:
+  eta: 0.2
+  learning_rate: 0.000007
+  target_tau: 1.0
+  rho_bar: 1.0
+  c_bar: 1.0
+  neurd_beta: 2.0
+  neurd_clip: 200.0
+  gradient_clip: 10000.0
+  channels: 128
+  blocks_per_level: 2
+  policy_embedding: 64
+  episodes_per_update: 16
+  collection_episodes: 32
+  decisive_episodes_per_update: 8
+  suffix_episodes_per_update: 8
+  suffix_horizon: 64
+  inner_updates_per_outer: 15
+  reference_transition_updates: 8
+
+deployment:
+  probability_threshold: 0.03
+  probability_bins: 16
+  eagerness_alpha: 2.0
+
+promotion:
+  seeds: [0, 50, 100]
+  games_per_seed: 100
+  max_draw_rate: 0.30
+  illegal_action_fallbacks: 0

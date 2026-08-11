@@ -20,7 +20,7 @@ class GameConfig:
                     玩家1占用行 [height-setup_rows, height)。
         board_type: "grid" 使用原简化矩形四邻接；"junqi" 使用标准陆军棋点位/铁路。
         max_moves: 总步数上限，超过判和。
-        mine_kills_both: 非工兵接触地雷是否同归于尽（见 pieces.resolve）。默认
+        mine_kills_both: 已弃用的旧规则字段；保留用于读取旧配置，战斗结算不再使用。
                          rank-only minimal 配置不使用地雷，仅保留扩展能力。
         pieces: 每方棋子组成，piece 名 -> 数量。
         shaping: 是否启用 reward shaping（吃子奖励 / 被吃惩罚 / 每步惩罚）。
@@ -35,7 +35,8 @@ class GameConfig:
     setup_rows: int = 1
     board_type: str = "grid"
     max_moves: int = 120
-    mine_kills_both: bool = True
+    max_no_combat_moves: int | None = None
+    mine_kills_both: bool = False
     pieces: dict[Piece, int] = field(
         default_factory=lambda: {
             Piece.FLAG: 1,
@@ -89,8 +90,10 @@ class GameConfig:
             raise ValueError("每方至少需要 1 面军旗")
         if self.board_type not in {"grid", "junqi"}:
             raise ValueError(f"未知 board_type: {self.board_type!r}")
-        if self.belief_version not in {2, 3}:
+        if self.belief_version not in {2, 3, 4, 5}:
             raise ValueError(f"unsupported belief_version: {self.belief_version!r}")
+        if self.max_no_combat_moves is not None and self.max_no_combat_moves <= 0:
+            raise ValueError("max_no_combat_moves must be positive when provided")
         if self.repetition_penalty < 0.0:
             raise ValueError("repetition_penalty must be >= 0")
         if self.quiet_move_penalty < 0.0:
@@ -125,7 +128,7 @@ def game_config_from_dict(d: dict) -> GameConfig:
     """
     kwargs: dict = {}
     for key in (
-        "height", "width", "setup_rows", "board_type", "max_moves", "mine_kills_both",
+        "height", "width", "setup_rows", "board_type", "max_moves", "max_no_combat_moves", "mine_kills_both",
         "shaping", "shaping_scale", "step_penalty", "quiet_move_penalty",
         "repetition_penalty", "draw_penalty", "belief_version",
     ):

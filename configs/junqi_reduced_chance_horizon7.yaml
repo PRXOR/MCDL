@@ -1,0 +1,47 @@
+game:
+  name: reduced_chance_horizon7
+  height: 4
+  width: 5
+  setup_rows: 2
+  board_type: junqi
+  max_moves: 7
+  max_no_combat_moves: null
+  shaping: false
+  step_penalty: 0.0
+  quiet_move_penalty: 0.0
+  repetition_penalty: 0.0
+  draw_penalty: 0.0
+  belief_version: 4
+  pieces:
+    FLAG: 1
+    ENGINEER: 1
+    PLATOON: 1
+    COMPANY: 1
+
+reduced_benchmark:
+  action_mode: forward_lateral
+
+rnad:
+  eta: 0.2
+  learning_rate: 0.0003
+  target_tau: 1.0
+  rho_bar: 1.0
+  c_bar: 1.0
+  neurd_beta: 2.0
+  neurd_clip: 200.0
+  gradient_clip: 10000.0
+  channels: 32
+  blocks_per_level: 1
+  policy_embedding: 16
+  episodes_per_update: 128
+  collection_episodes: 128
+  decisive_episodes_per_update: 0
+  suffix_episodes_per_update: 0
+  inner_updates_per_outer: 50
+  reference_transition_updates: 25
+  deployment_mode: continuous
+
+deployment:
+  probability_threshold: 0.03
+  probability_bins: 16
+  eagerness_alpha: 2.0

@@ -21,15 +21,19 @@ def test_engineer_clears_mine():
     assert resolve(Piece.ENGINEER, Piece.LANDMINE) == Combat.ATK_WINS
 
 
-def test_nonengineer_vs_mine_kills_both_default():
+def test_nonengineer_loses_to_mine_and_mine_survives():
     for atk in (Piece.PLATOON, Piece.COMPANY, Piece.COMMANDER):
-        assert resolve(atk, Piece.LANDMINE) == Combat.BOTH_DIE
+        assert resolve(atk, Piece.LANDMINE) == Combat.DEF_WINS
 
 
-def test_nonengineer_vs_mine_def_wins_when_flag_set():
-    # mine_kills_both=False 时，地雷留存、攻击方单死
+def test_legacy_mine_kills_both_flag_cannot_enable_invalid_rule():
     for atk in (Piece.PLATOON, Piece.COMMANDER):
         assert resolve(atk, Piece.LANDMINE, mine_kills_both=False) == Combat.DEF_WINS
+        assert resolve(atk, Piece.LANDMINE, mine_kills_both=True) == Combat.DEF_WINS
+
+
+def test_bomb_and_mine_both_die():
+    assert resolve(Piece.BOMB, Piece.LANDMINE) == Combat.BOTH_DIE
 
 
 def test_rank_comparison():

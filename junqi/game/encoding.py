@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import numpy as np
 
 from .board import DIRECTIONS, NUM_DIRS, Board, PIECE_BIT, initial_belief_mask
@@ -9,16 +11,47 @@ from .config import GameConfig
 from .pieces import ALL_PIECES, RANK, Piece, is_movable
 
 NUM_PIECE_TYPES = len(ALL_PIECES)
+PUBLIC_MOVE_HISTORY_LENGTH = 40
 _PIECE_INDEX: dict[Piece, int] = {p: i for i, p in enumerate(ALL_PIECES)}
+
+# Piece identities are deliberately absent: move history is public.
+PublicMove = tuple[int, tuple[int, int], tuple[int, int], bool]
 
 
 def num_obs_channels(cfg: GameConfig | None = None) -> int:
     """Return observation channel count for the configured belief layout."""
+    if cfg is not None and cfg.belief_version >= 5:
+        # v5 removes the final revealed-piece/turn overlap retained by v3/v4.
+        return 3 * NUM_PIECE_TYPES + 13 + PUBLIC_MOVE_HISTORY_LENGTH
+    if cfg is not None and cfg.belief_version >= 4:
+        # v4 extends v3 with 40 public move planes and two progress planes.
+        return 3 * NUM_PIECE_TYPES + 12 + PUBLIC_MOVE_HISTORY_LENGTH
     if cfg is not None and cfg.belief_version >= 3:
         # v3: common 2P+7 channels, P candidate-probability channels, 3 combat channels.
         return 3 * NUM_PIECE_TYPES + 10
     # v2: historical common 2P+7 channels, 3 belief-summary channels, 3 combat channels.
     return 2 * NUM_PIECE_TYPES + 13
+
+
+def observation_layout_shift(cfg: GameConfig) -> int:
+    """Offset added after revealed-piece planes by the corrected v5 schema."""
+    return 1 if cfg.belief_version >= 5 else 0
+
+
+def belief_probability_base(cfg: GameConfig) -> int:
+    if cfg.belief_version < 3:
+        raise ValueError("candidate-probability planes require belief v3 or newer")
+    return 2 * NUM_PIECE_TYPES + 7 + observation_layout_shift(cfg)
+
+
+def public_history_base(cfg: GameConfig) -> int:
+    if cfg.belief_version < 4:
+        raise ValueError("public-history planes require belief v4 or newer")
+    return 3 * NUM_PIECE_TYPES + 10 + observation_layout_shift(cfg)
+
+
+def no_combat_progress_plane(cfg: GameConfig) -> int:
+    return public_history_base(cfg) + PUBLIC_MOVE_HISTORY_LENGTH
 
 
 def obs_shape(cfg: GameConfig) -> tuple[int, int, int]:
@@ -114,7 +147,14 @@ def _hidden_candidate_probabilities(
 
 
 def encode_observation(
-    board: Board, viewer: int, current_player: int, move_count: int
+    board: Board,
+    viewer: int,
+    current_player: int,
+    move_count: int,
+    *,
+    move_history: Sequence[PublicMove] | None = None,
+    no_combat_count: int = 0,
+    repetition_count: int = 0,
 ) -> np.ndarray:
     """Encode board state from ``viewer`` perspective as ``[C, H, W]``.
 
@@ -128,10 +168,21 @@ def encode_observation(
     ``[2P+7..2P+9]``. v3 replaces those overlapping summaries with ``P``
     candidate-probability channels for unrevealed opponent pieces. Revealed
     opponent pieces remain represented only in the revealed identity planes.
+
+    v4 appends 40 public move planes (most recent first), followed by constant
+    no-combat-progress and repetition-pressure planes. A move plane uses
+    negative values at the source and positive values at the destination;
+    quiet/attack magnitudes distinguish both the viewer and combat status.
+
+    v5 preserves these semantics but gives all P revealed identities distinct
+    channels. v3/v4 retain their historical overlap between the final revealed
+    identity and turn channel for checkpoint compatibility.
     """
     cfg = board.cfg
     h, w = cfg.height, cfg.width
     p = NUM_PIECE_TYPES
+    layout_shift = observation_layout_shift(cfg)
+    metadata_base = 2 * p + layout_shift
     planes = np.zeros((num_obs_channels(cfg), h, w), dtype=np.float32)
 
     opp = 1 - viewer
@@ -147,29 +198,29 @@ def encode_observation(
     for piece, pi in _PIECE_INDEX.items():
         planes[p + 1 + pi][revealed_opp & (board.piece == int(piece))] = 1.0
 
-    planes[2 * p][:, :] = 1.0 if current_player == viewer else 0.0
-    planes[2 * p + 1][:, :] = float(move_count) / float(max(cfg.max_moves, 1))
+    planes[metadata_base][:, :] = 1.0 if current_player == viewer else 0.0
+    planes[metadata_base + 1][:, :] = float(move_count) / float(max(cfg.max_moves, 1))
 
     rows, cols = np.where(own_mask)
     for r, c in zip(rows.tolist(), cols.tolist()):
         if is_movable(board.piece_at(r, c)):
-            planes[2 * p + 2][r, c] = 1.0
+            planes[metadata_base + 2][r, c] = 1.0
 
     max_mc = max(int(board.move_counts.max()), 1)
     move_counts = board.move_counts.astype(np.float32) / float(max_mc)
-    planes[2 * p + 3][:, :] = np.where(opp_mask, move_counts, 0.0)
-    planes[2 * p + 4][:, :] = np.where(own_mask, move_counts, 0.0)
+    planes[metadata_base + 3][:, :] = np.where(opp_mask, move_counts, 0.0)
+    planes[metadata_base + 4][:, :] = np.where(own_mask, move_counts, 0.0)
 
     if board.last_move is not None:
         (lr, lc), (tr, tc) = board.last_move
         if 0 <= lr < h and 0 <= lc < w:
-            planes[2 * p + 5][lr, lc] = 1.0
+            planes[metadata_base + 5][lr, lc] = 1.0
         if 0 <= tr < h and 0 <= tc < w:
-            planes[2 * p + 6][tr, tc] = 1.0
+            planes[metadata_base + 6][tr, tc] = 1.0
 
     max_rank = max(RANK.values())
     if cfg.belief_version >= 3:
-        belief_base = 2 * p + 7
+        belief_base = belief_probability_base(cfg)
         combat_base = belief_base + p
         hidden_probs = _hidden_candidate_probabilities(board, viewer, opp_mask, opp_mask & ~board.revealed)
         for (r, c), probs in hidden_probs.items():
@@ -201,13 +252,55 @@ def encode_observation(
             else:
                 planes[combat_base + 2][dr, dc] = 0.0
 
+    if cfg.belief_version >= 4:
+        history_base = public_history_base(cfg)
+        recent_history = (move_history or [])[-PUBLIC_MOVE_HISTORY_LENGTH:]
+        for offset, entry in enumerate(reversed(recent_history)):
+            moving_player, (fr, fc), (tr, tc), combat_occurred = entry
+            if moving_player == viewer:
+                magnitude = 1.0 if combat_occurred else 0.75
+            else:
+                magnitude = 0.5 if combat_occurred else 0.25
+            if 0 <= fr < h and 0 <= fc < w:
+                planes[history_base + offset][fr, fc] = -magnitude
+            if 0 <= tr < h and 0 <= tc < w:
+                planes[history_base + offset][tr, tc] = magnitude
+
+        progress_base = history_base + PUBLIC_MOVE_HISTORY_LENGTH
+        planes[progress_base][:, :] = min(
+            max(
+                float(no_combat_count)
+                / float(max(cfg.max_no_combat_moves or cfg.max_moves, 1)),
+                0.0,
+            ),
+            1.0,
+        )
+        planes[progress_base + 1][:, :] = min(
+            max(float(repetition_count) / 3.0, 0.0), 1.0
+        )
+
     return planes
 
 
 def encode_flat(
-    board: Board, viewer: int, current_player: int, move_count: int
+    board: Board,
+    viewer: int,
+    current_player: int,
+    move_count: int,
+    *,
+    move_history: Sequence[PublicMove] | None = None,
+    no_combat_count: int = 0,
+    repetition_count: int = 0,
 ) -> np.ndarray:
-    return encode_observation(board, viewer, current_player, move_count).reshape(-1)
+    return encode_observation(
+        board,
+        viewer,
+        current_player,
+        move_count,
+        move_history=move_history,
+        no_combat_count=no_combat_count,
+        repetition_count=repetition_count,
+    ).reshape(-1)
 
 
 def canonicalize_observation(obs: np.ndarray, cfg: GameConfig, player: int) -> np.ndarray:
@@ -255,6 +348,32 @@ def legal_action_mask(board: Board, player: int) -> np.ndarray:
     for a in board.legal_moves(player):
         mask[a] = True
     return mask
+
+
+def factorized_action_mask(board: Board, player: int) -> np.ndarray:
+    """Return the conditional ``[source, destination]`` mask for Junqi."""
+    if board.cfg.board_type != "junqi":
+        raise ValueError("factorized source/destination masks require board_type='junqi'")
+    return legal_action_mask(board, player).reshape(
+        board.cfg.num_cells, board.cfg.num_cells
+    )
+
+
+def legal_source_mask(board: Board, player: int) -> np.ndarray:
+    """Return cells containing a piece with at least one legal move."""
+    return factorized_action_mask(board, player).any(axis=1)
+
+
+def legal_destination_mask(
+    board: Board, player: int, source_cell: int | None = None
+) -> np.ndarray:
+    """Return legal destinations, optionally conditioned on one source cell."""
+    conditional = factorized_action_mask(board, player)
+    if source_cell is None:
+        return conditional.any(axis=0)
+    if not 0 <= source_cell < board.cfg.num_cells:
+        raise ValueError(f"source_cell out of range: {source_cell}")
+    return conditional[source_cell].copy()
 
 
 def action_to_coords(action: int, cfg: GameConfig) -> tuple[int, int, int, int]:
